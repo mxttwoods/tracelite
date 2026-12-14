@@ -1,0 +1,11 @@
+{
+  "name": "tracelite-pi",
+  "version": "0.1.0",
+  "description": "pi extension that sends runs to a local tracelite server",
+  "license": "MIT",
+  "type": "module",
+  "keywords": ["pi-package", "pi-extension", "tracing", "observability"],
+  "pi": {
+    "extensions": ["./pi-extension/tracelite.ts"]
+  }
+}
