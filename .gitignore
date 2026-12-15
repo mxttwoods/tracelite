@@ -8,3 +8,13 @@ build/
 dist/
 .venv/
 node_modules/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+.env
+.env.*
+data/
+*.jsonl.bak
+.ruff_cache/
+.DS_Store
