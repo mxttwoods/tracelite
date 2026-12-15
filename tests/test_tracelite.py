@@ -203,9 +203,12 @@ class ServerTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
 
-    def req(self, path, body=None, ctype="application/json"):
+    def req(self, path, body=None, ctype="application/json", headers=None):
         data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
-        r = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": ctype})
+        hdrs = {"Content-Type": ctype}
+        if headers:
+            hdrs.update(headers)
+        r = urllib.request.Request(self.base + path, data=data, headers=hdrs)
         try:
             with urllib.request.urlopen(r) as resp:
                 return resp.status, resp.read().decode()
@@ -238,6 +241,44 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(code, 400)
         a = db.latest_annotation(db.connect(self.tmp), "A1")
         self.assertEqual((a["verdict"], json.loads(a["labels"])), ("pass", ["ok"]))
+
+    def test_cross_origin_post_is_rejected(self):
+        host = self.base.split("://", 1)[1]
+        cases = [
+            ("XO", {"Origin": "http://evil.example"}),
+            ("XR", {"Referer": "http://evil.example/attack"}),
+            ("XN", {"Origin": "null"}),
+            ("XH", {"Origin": "https://" + host}),
+            ("XP", {"Origin": "http://127.0.0.1:9"}),
+        ]
+        for tid, headers in cases:
+            db.ingest(db.connect(self.tmp), [{"type": "trace", "id": tid, "input": "x", "started_at": 1}], POLICY)
+            code, body = self.req("/annotate/" + tid, b"verdict=fail&note=from+elsewhere&labels=evil",
+                                  "application/x-www-form-urlencoded", headers=headers)
+            self.assertEqual(code, 403, (tid, body))
+            self.assertIsNone(db.latest_annotation(db.connect(self.tmp), tid), tid)
+        code, body = self.req("/api/annotations", {"trace_id": "XO", "verdict": "fail", "note": "from elsewhere"},
+                              headers={"Origin": "http://evil.example"})
+        self.assertEqual(code, 403, body)
+        self.assertIsNone(db.latest_annotation(db.connect(self.tmp), "XO"))
+
+    def test_same_origin_post_is_accepted(self):
+        db.ingest(db.connect(self.tmp), [{"type": "trace", "id": "SO", "input": "x", "started_at": 1}], POLICY)
+        code, body = self.req("/annotate/SO", b"verdict=pass&note=from+the+ui&labels=ok",
+                              "application/x-www-form-urlencoded", headers={"Origin": self.base})
+        self.assertEqual(code, 200, body)
+        self.assertIn("Saved.", body)
+        a = db.latest_annotation(db.connect(self.tmp), "SO")
+        self.assertEqual((a["verdict"], a["note"], json.loads(a["labels"])), ("pass", "from the ui", ["ok"]))
+
+        db.ingest(db.connect(self.tmp), [{"type": "trace", "id": "SR", "input": "x", "started_at": 2}], POLICY)
+        code, body = self.req("/annotate/SR", b"verdict=fail&note=via+referer",
+                              "application/x-www-form-urlencoded",
+                              headers={"Referer": self.base + "/trace/SR?review=1"})
+        self.assertEqual(code, 200, body)
+        self.assertIn("Saved.", body)
+        a = db.latest_annotation(db.connect(self.tmp), "SR")
+        self.assertEqual((a["verdict"], a["note"]), ("fail", "via referer"))
 
     def test_otlp_endpoint_rejects_protobuf(self):
         self.assertEqual(self.req("/v1/traces", b"\x0a\x00", "application/x-protobuf")[0], 415)
