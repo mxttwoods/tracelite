@@ -1,6 +1,7 @@
 """HTTP server: ingest endpoints plus a server-rendered UI. Standard library only.
 
 Binds to 127.0.0.1 by default. There is no authentication, so don't expose it.
+State-changing requests from another origin are rejected.
 """
 from __future__ import annotations
 
@@ -515,6 +516,39 @@ def taxonomy_page(conn, qs):
 
 # --- handler ----------------------------------------------------------------------------
 
+class SameOrigin:
+    """Accept a state-changing request only when it is not from another origin.
+
+    The review form is a plain POST, so a page on any other site can submit it
+    to this loopback server. Browsers attach Origin on those posts and will not
+    let the page choose the value; compare that origin's host to the Host
+    header, and use Referer when Origin is absent. This server speaks HTTP
+    only, so the scheme must be http as well. Clients that send neither header
+    (the pi extension, OTLP exporters, curl) are not browsers and stay allowed.
+    """
+
+    @staticmethod
+    def permitted(headers) -> bool:
+        origin = (headers.get("Origin") or "").strip()
+        if origin:
+            return SameOrigin._matches(origin, headers.get("Host"))
+        referer = (headers.get("Referer") or headers.get("Referrer") or "").strip()
+        if referer:
+            return SameOrigin._matches(referer, headers.get("Host"))
+        return True
+
+    @staticmethod
+    def _matches(url, host) -> bool:
+        host = (host or "").strip().lower()
+        if not host or url.lower() == "null":
+            return False
+        parts = urlparse(url)
+        # netloc keeps the port, so a request to :7411 does not match another port.
+        if parts.scheme.lower() != "http" or not parts.netloc:
+            return False
+        return parts.netloc.lower() == host
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "tracelite"
     db_path: Path = db.default_path()
@@ -591,6 +625,9 @@ class Handler(BaseHTTPRequestHandler):
             conn.close()
 
     def do_POST(self):
+        # Other sites can form-POST here. Refuse them before the body is applied.
+        if not SameOrigin.permitted(self.headers):
+            return self._json(403, {"error": "cross-origin request rejected"})
         url = urlparse(self.path)
         conn = self._conn()
         try:
