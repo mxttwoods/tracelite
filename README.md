@@ -6,25 +6,31 @@ turn that into fixes. One Python process, one SQLite file, standard library only
 
 It's for when you want what Langfuse gives you but can't run Langfuse yet. The data maps onto
 the OpenTelemetry GenAI conventions, so when your team does adopt a platform, `tracelite
-export-otlp` moves your history into it.
+export-otlp` is the intended way to move your history. That export is unverified against
+Langfuse and Phoenix.
 
 Background and the tool comparison: [docs/RESEARCH.md](docs/RESEARCH.md).
+
+![Overview of seeded demo traces](docs/overview.png)
+
+![Run detail for a seeded demo trace](docs/run-detail.png)
 
 ## Quick start
 
 ```sh
-git clone <this repo> && cd tracelite
+git clone https://github.com/mxttwoods/tracelite.git && cd tracelite
 python3 -m tracelite import-pi        # backfill from ~/.pi/agent/sessions
 python3 -m tracelite serve            # http://127.0.0.1:7411
 ```
 
-Requires Python 3.9+. Nothing to `pip install`. To get a `tracelite` command, run
+Requires Python 3.9+. Nothing to `pip install`. With no pi session files, `import-pi` exits 0 and
+reports zero sessions; the UI then says there are no runs yet. To get a `tracelite` command, run
 `uv tool install .` or `pipx install .`.
 
 Live capture from pi (exact tool durations, time to first token, HTTP errors, aborted runs):
 
 ```sh
-pi install git:github.com/<you>/tracelite     # or: pi -e ./pi-extension/tracelite.ts
+pi install git:github.com/mxttwoods/tracelite     # or: pi -e ./pi-extension/tracelite.ts
 ```
 
 Keep the server running (`tracelite serve`) while you work. If it isn't running, pi is
@@ -98,12 +104,14 @@ tracelite export-otlp --endpoint URL [--header K=V] [--days N] [--no-content] [-
 
 ### Moving to Langfuse, Phoenix or a collector
 
-`export-otlp` sends OTLP/HTTP JSON with `gen_ai.*` attributes plus the `langfuse.*` attributes
-Langfuse reads (session id, observation type, input and output). Langfuse accepts HTTP/JSON at
-`/api/public/otel/v1/traces`; check [its OpenTelemetry docs](https://langfuse.com/integrations/native/opentelemetry)
+`export-otlp` is unverified against Langfuse and Phoenix. It sends OTLP/HTTP JSON with `gen_ai.*`
+attributes plus the `langfuse.*` attributes Langfuse reads (session id, observation type, input and
+output). The payload is tested only by round-tripping through tracelite's own receiver. It has not
+been run against a live Langfuse or a live Phoenix, so check the result before you trust it.
+
+Langfuse accepts HTTP/JSON at `/api/public/otel/v1/traces`; check [its OpenTelemetry docs](https://langfuse.com/integrations/native/opentelemetry)
 for the auth headers your version needs. Use `--out file.json` to inspect the payload first and
-`--no-content` to send metadata only. The export format is tested by round-tripping through
-tracelite's own receiver; it has not been tested against a live Langfuse yet.
+`--no-content` to send metadata only.
 
 ### Sending from other apps
 
