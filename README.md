@@ -11,6 +11,10 @@ Langfuse and Phoenix.
 
 Background and the tool comparison: [docs/RESEARCH.md](docs/RESEARCH.md).
 
+![Overview of seeded demo traces](docs/overview.png)
+
+![Run detail for a seeded demo trace](docs/run-detail.png)
+
 ## Quick start
 
 ```sh
