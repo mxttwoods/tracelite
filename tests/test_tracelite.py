@@ -1,3 +1,4 @@
+import http.client
 import json
 import shutil
 import tempfile
@@ -279,6 +280,70 @@ class ServerTest(unittest.TestCase):
         self.assertIn("Saved.", body)
         a = db.latest_annotation(db.connect(self.tmp), "SR")
         self.assertEqual((a["verdict"], a["note"]), ("fail", "via referer"))
+
+    def test_null_origin_post_is_rejected(self):
+        db.ingest(db.connect(self.tmp), [{"type": "trace", "id": "NL", "input": "x", "started_at": 1}], POLICY)
+        code, body = self.req("/annotate/NL", b"verdict=fail&note=from+a+sandbox",
+                              "application/x-www-form-urlencoded", headers={"Origin": "null"})
+        self.assertEqual(code, 403, body)
+        self.assertIsNone(db.latest_annotation(db.connect(self.tmp), "NL"))
+
+    def test_rebound_host_post_is_rejected(self):
+        port = self.httpd.server_address[1]
+        db.ingest(db.connect(self.tmp), [{"type": "trace", "id": "RB", "input": "x", "started_at": 1}], POLICY)
+        body = b"verdict=fail&note=rebind"
+        conn = http.client.HTTPConnection("127.0.0.1", port)
+        conn.request("POST", "/annotate/RB", body, {
+            "Host": f"evil.example:{port}",
+            "Origin": f"http://evil.example:{port}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        })
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 403, resp.read().decode())
+        conn.close()
+        self.assertIsNone(db.latest_annotation(db.connect(self.tmp), "RB"))
+
+        # The UI is often opened as localhost, and --host may name another bind address.
+        db.ingest(db.connect(self.tmp), [{"type": "trace", "id": "LH", "input": "x", "started_at": 1}], POLICY)
+        conn = http.client.HTTPConnection("127.0.0.1", port)
+        conn.request("POST", "/annotate/LH", b"verdict=pass&note=localhost", {
+            "Host": f"localhost:{port}",
+            "Origin": f"http://localhost:{port}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        })
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 303, resp.read().decode())
+        conn.close()
+        self.assertEqual(db.latest_annotation(db.connect(self.tmp), "LH")["verdict"], "pass")
+
+        db.ingest(db.connect(self.tmp), [{"type": "trace", "id": "V6", "input": "x", "started_at": 1}], POLICY)
+        conn = http.client.HTTPConnection("127.0.0.1", port)
+        conn.request("POST", "/annotate/V6", b"verdict=pass&note=ipv6", {
+            "Host": f"[::1]:{port}",
+            "Origin": f"http://[::1]:{port}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        })
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 303, resp.read().decode())
+        conn.close()
+        self.assertEqual(db.latest_annotation(db.connect(self.tmp), "V6")["verdict"], "pass")
+
+        previous = server.Handler.bind_host
+        server.Handler.bind_host = "tracelite.local"
+        try:
+            db.ingest(db.connect(self.tmp), [{"type": "trace", "id": "BH", "input": "x", "started_at": 1}], POLICY)
+            conn = http.client.HTTPConnection("127.0.0.1", port)
+            conn.request("POST", "/annotate/BH", b"verdict=fail&note=bind+host", {
+                "Host": f"tracelite.local:{port}",
+                "Origin": f"http://tracelite.local:{port}",
+                "Content-Type": "application/x-www-form-urlencoded",
+            })
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 303, resp.read().decode())
+            conn.close()
+            self.assertEqual(db.latest_annotation(db.connect(self.tmp), "BH")["verdict"], "fail")
+        finally:
+            server.Handler.bind_host = previous
 
     def test_otlp_endpoint_rejects_protobuf(self):
         self.assertEqual(self.req("/v1/traces", b"\x0a\x00", "application/x-protobuf")[0], 415)

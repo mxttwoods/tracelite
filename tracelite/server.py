@@ -522,20 +522,53 @@ class SameOrigin:
     The review form is a plain POST, so a page on any other site can submit it
     to this loopback server. Browsers attach Origin on those posts and will not
     let the page choose the value; compare that origin's host to the Host
-    header, and use Referer when Origin is absent. This server speaks HTTP
-    only, so the scheme must be http as well. Clients that send neither header
-    (the pi extension, OTLP exporters, curl) are not browsers and stay allowed.
+    header, and use Referer when Origin is absent. Origin "null" (sandboxed
+    iframes, some redirects) is a cross-site signal and is rejected. A matching
+    Origin and Host is not enough on its own: a rebinding domain can resolve to
+    127.0.0.1, so a browser-originated write also requires Host to be a
+    loopback name or the address this server was bound to. This server speaks
+    HTTP only, so the scheme must be http as well. Clients that send neither
+    header (the pi extension, OTLP exporters, curl) are not browsers and stay
+    allowed.
     """
 
+    LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
     @staticmethod
-    def permitted(headers) -> bool:
+    def permitted(headers, bind_host) -> bool:
         origin = (headers.get("Origin") or "").strip()
-        if origin:
-            return SameOrigin._matches(origin, headers.get("Host"))
         referer = (headers.get("Referer") or headers.get("Referrer") or "").strip()
-        if referer:
-            return SameOrigin._matches(referer, headers.get("Host"))
-        return True
+        # "null" is present, not absent: sandboxed frames and some redirects send it.
+        if origin.lower() == "null":
+            return False
+        if not origin and not referer:
+            return True
+        host = headers.get("Host")
+        if not SameOrigin._allowed_host(host, bind_host):
+            return False
+        return SameOrigin._matches(origin or referer, host)
+
+    @staticmethod
+    def _hostname(host) -> str:
+        host = (host or "").strip().lower()
+        if host.startswith("["):
+            end = host.find("]")
+            return host[1:end] if end != -1 else ""
+        if host.count(":") == 1:
+            name, port = host.rsplit(":", 1)
+            if port.isdigit():
+                return name
+        return host
+
+    @staticmethod
+    def _allowed_host(host, bind_host) -> bool:
+        name = SameOrigin._hostname(host)
+        if not name:
+            return False
+        if name in SameOrigin.LOOPBACK:
+            return True
+        bind = SameOrigin._hostname(bind_host)
+        return bool(bind) and name == bind
 
     @staticmethod
     def _matches(url, host) -> bool:
@@ -552,6 +585,7 @@ class SameOrigin:
 class Handler(BaseHTTPRequestHandler):
     server_version = "tracelite"
     db_path: Path = db.default_path()
+    bind_host = "127.0.0.1"
 
     def log_message(self, fmt, *args):  # quiet by default
         if self.server.verbose:  # type: ignore[attr-defined]
@@ -626,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         # Other sites can form-POST here. Refuse them before the body is applied.
-        if not SameOrigin.permitted(self.headers):
+        if not SameOrigin.permitted(self.headers, self.bind_host):
             return self._json(403, {"error": "cross-origin request rejected"})
         url = urlparse(self.path)
         conn = self._conn()
@@ -679,6 +713,7 @@ def serve(host="127.0.0.1", port=7411, path=None, watch_pi: float = 0, verbose=F
     path = Path(path) if path else db.default_path()
     db.connect(path).close()  # create schema
     Handler.db_path = path
+    Handler.bind_host = host
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.verbose = verbose  # type: ignore[attr-defined]
     stop = threading.Event()
