@@ -219,6 +219,10 @@ class HttpRedteamTest(unittest.TestCase):
             self.assertNotIn(b"Traceback", body)
             self.assertNotIn(b"File \"", body)
 
+    def test_rt18_otlp_non_object_body_returns_400(self):
+        code, body = _req(self.base, "/v1/traces", b"[1,2,3]")
+        self.assertEqual(code, 400, body)
+
     def test_rt14_chunked_ingest_is_accepted_or_rejected_cleanly(self):
         port = self.httpd.server_address[1]
         payload = json.dumps({

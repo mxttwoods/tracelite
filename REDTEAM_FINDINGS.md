@@ -209,6 +209,17 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** print a usage error and return 2.
 - **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt17_export_header_without_equals_exits_cleanly`
 
+### RT-18 — OTLP `/v1/traces` non-object JSON returns 500
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7411/v1/traces \
+    -H 'Content-Type: application/json' --data '[1,2,3]'
+  ```
+- **Actual:** HTTP 500 `{"error": "internal error"}` (`AttributeError: 'list' object has no attribute 'get'` in `from_otlp`). A string `resourceSpans` also 500s.
+- **Expected:** 400 for a body that is not an OTLP ExportTraceServiceRequest object.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt18_otlp_non_object_body_returns_400`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
