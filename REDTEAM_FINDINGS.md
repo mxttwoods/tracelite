@@ -189,6 +189,16 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** Stripe secret keys and npm tokens are replaced with a `[REDACTED:…]` marker.
 - **Test:** `tests.test_redteam.RedactionRedteamTest.test_rt15_stripe_and_npm_tokens_are_redacted`
 
+### RT-16 — `tracelite show` unknown id raises KeyError
+- **Severity:** low
+- **Repro:**
+  ```sh
+  python3 -m tracelite --db /tmp/empty.db show does-not-exist
+  ```
+- **Actual:** uncaught `KeyError: 'does-not-exist'` and a traceback. Exit is not a clean CLI error.
+- **Expected:** print `not found` (or similar) to stderr and return a non-zero status.
+- **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt16_show_unknown_id_exits_cleanly`
+
 ## Attacks that held up
 
 (Updated as testing continues.)

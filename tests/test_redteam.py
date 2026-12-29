@@ -257,3 +257,13 @@ class DbCliRedteamTest(unittest.TestCase):
         row = opened.execute("SELECT input FROM traces WHERE id='old'").fetchone()
         opened.close()
         self.assertEqual(row[0], "legacy")
+
+    def test_rt16_show_unknown_id_exits_cleanly(self):
+        from tracelite.cli import main as cli_main
+        path = Path(tempfile.mkdtemp()) / "cli.db"
+        db.connect(path).close()
+        try:
+            rc = cli_main(["--db", str(path), "show", "does-not-exist"])
+        except KeyError as exc:
+            self.fail(f"show unknown id raised KeyError({exc!r}) instead of a clean error")
+        self.assertNotEqual(rc, 0)
