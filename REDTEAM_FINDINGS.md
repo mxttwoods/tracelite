@@ -115,6 +115,21 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** 400 with an error message; server stays up.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt09_wrong_typed_ingest_payloads_return_400`
 
+### RT-10 — `Content-Length: -1` hangs the request handler
+- **Severity:** med
+- **Repro:** open a TCP connection to the server and send
+  ```
+  POST /api/ingest HTTP/1.1
+  Host: 127.0.0.1
+  Content-Type: application/json
+  Content-Length: -1
+
+  ```
+  Leave the socket open.
+- **Actual:** no response for at least 1.5s. `_body()` does `int("-1")` then `rfile.read(-1)`, which reads until EOF. A client that never closes the write side ties up a handler thread. Closing the write side makes the read finish and the ingest succeed.
+- **Expected:** reject negative Content-Length with 400 immediately.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt10_negative_content_length_does_not_hang`
+
 ## Attacks that held up
 
 (Updated as testing continues.)

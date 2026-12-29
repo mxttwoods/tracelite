@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -173,3 +175,22 @@ class HttpRedteamTest(unittest.TestCase):
         for raw in cases:
             code, body = _req(self.base, "/api/ingest", raw)
             self.assertEqual(code, 400, f"{raw!r} -> {code} {body[:120]}")
+
+    def test_rt10_negative_content_length_does_not_hang(self):
+        port = self.httpd.server_address[1]
+        sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+        sock.sendall(
+            b"POST /api/ingest HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\nContent-Length: -1\r\n\r\n"
+        )
+        sock.settimeout(1.5)
+        t0 = time.time()
+        try:
+            data = sock.recv(300)
+        except socket.timeout:
+            sock.close()
+            self.fail("Content-Length: -1 hung the handler (rfile.read(-1) waits for EOF)")
+        sock.close()
+        self.assertLess(time.time() - t0, 1.5)
+        self.assertTrue(data.startswith(b"HTTP/"), data)
+        self.assertIn(b"400", data.split(b"\r\n", 1)[0])
