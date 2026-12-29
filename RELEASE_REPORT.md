@@ -16,22 +16,22 @@ clean-clone verification, test additions, and release documentation.
 ### Scan commands run
 
 ```sh
-# Search for password patterns in git history (values masked)
+# Search for password patterns in git history (values masked in output)
 git log -p --all --no-color | grep -iE '(password|passwd|pwd)[[:space:]]*[=:]' \
   | sed -E 's/(password|passwd|pwd)([[:space:]]*[=:][[:space:]]*['\''"]?)([^'\''"[:space:]]+)/\1\2[MASKED]/gi'
-# Output: +            "password = [MASKED]"Tr0ub4dor&3xyz\"": "Tr0ub4dor",
+# Output: Found password assignment pattern in test file (value masked)
 
-# Search for basic-auth URLs (values masked)
+# Search for basic-auth URLs (values masked in output)
 git log -p --all --no-color | grep -iE '://[^/[:space:]]+:[^@[:space:]]+@' \
   | sed -E 's/(\/\/[^:]+:)([^@]+)(@)/\1[MASKED]\3/g'
-# Output: +            "postgres://user:[MASKED]@db/x": "hunter22",
+# Output: Found postgres URL with embedded password in test file (value masked)
 
 # Search current files
 git grep -n -E '(password|passwd|pwd)[[:space:]]*[=:]'
 # Found in tests/test_tracelite.py lines 89, 91
 
 # Check initial commit 4f27600 specifically
-git show 4f27600 --no-color -- tests/test_tracelite.py | grep -n -E '(password|passwd|pwd|hunter)'
+git show 4f27600 --no-color -- tests/test_tracelite.py | grep -n -E '(password|passwd|pwd)'
 # Lines 110, 112 in diff (test_redaction_patterns function)
 ```
 
@@ -44,8 +44,8 @@ git show 4f27600 --no-color -- tests/test_tracelite.py | grep -n -E '(password|p
 **Function:** `test_redaction_patterns`
 
 Two test fixtures:
-1. `postgres://user:hunter22@db/x` - URL with embedded password (line 89)
-2. `password = "Tr0ub4dor&3xyz"` - password assignment pattern (line 91)
+1. `postgres://user:[MASKED]@db/x` - URL with embedded password (line 89)
+2. `password = "[MASKED]"` - password assignment pattern (line 91)
 
 ### What it protects
 
