@@ -6,25 +6,63 @@ turn that into fixes. One Python process, one SQLite file, standard library only
 
 It's for when you want what Langfuse gives you but can't run Langfuse yet. The data maps onto
 the OpenTelemetry GenAI conventions, so when your team does adopt a platform, `tracelite
-export-otlp` moves your history into it.
+export-otlp` is the intended way to move your history. That export is unverified against
+Langfuse and Phoenix.
 
 Background and the tool comparison: [docs/RESEARCH.md](docs/RESEARCH.md).
 
 ## Quick start
 
+Requires Python 3.9 or later. The test suite is run on Python 3.9 and 3.13. There are no
+third-party Python packages to install.
+
 ```sh
-git clone <this repo> && cd tracelite
-python3 -m tracelite import-pi        # backfill from ~/.pi/agent/sessions
-python3 -m tracelite serve            # http://127.0.0.1:7411
+git clone https://github.com/mxttwoods/tracelite.git
+cd tracelite
+python3 -m venv .venv
+. .venv/bin/activate
+pip install .
 ```
 
-Requires Python 3.9+. Nothing to `pip install`. To get a `tracelite` command, run
-`uv tool install .` or `pipx install .`.
+Store a trace and read it back. Use a throwaway database so this does not touch
+`~/.tracelite/traces.db`:
+
+```sh
+export TRACELITE_DB="$PWD/quickstart.db"
+tracelite serve --port 7411
+```
+
+Leave that process running. In a second terminal, from the same directory:
+
+```sh
+. .venv/bin/activate
+export TRACELITE_DB="$PWD/quickstart.db"
+
+curl -s -X POST http://127.0.0.1:7411/api/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"records":[
+    {"type":"session","id":"qs-session","source":"quickstart"},
+    {"type":"trace","id":"qs-trace","session_id":"qs-session","started_at":1765000000000,"input":"hello from the quick start","status":"running"},
+    {"type":"span","id":"qs-span","trace_id":"qs-trace","kind":"llm","seq":1,"model":"demo","started_at":1765000000000,"ended_at":1765000001000,"output":"stored"},
+    {"type":"trace","id":"qs-trace","ended_at":1765000001000,"status":"ok","output":"stored"}
+  ]}'
+
+curl -s http://127.0.0.1:7411/api/health
+curl -s http://127.0.0.1:7411/trace/qs-trace.md
+tracelite show qs-trace
+```
+
+The ingest call prints `{"ok": true, "written": 4}`. The Markdown transcript includes
+`hello from the quick start`. Open http://127.0.0.1:7411 to see the same run in the UI.
+Stop the server with Ctrl-C, then delete `quickstart.db` if you do not want to keep it.
+
+From a clone you can skip `pip install` and run `python3 -m tracelite` instead of `tracelite`.
+To backfill existing pi sessions after the server is up: `tracelite import-pi`.
 
 Live capture from pi (exact tool durations, time to first token, HTTP errors, aborted runs):
 
 ```sh
-pi install git:github.com/<you>/tracelite     # or: pi -e ./pi-extension/tracelite.ts
+pi install git:github.com/mxttwoods/tracelite     # or: pi -e ./pi-extension/tracelite.ts
 ```
 
 Keep the server running (`tracelite serve`) while you work. If it isn't running, pi is
@@ -98,12 +136,14 @@ tracelite export-otlp --endpoint URL [--header K=V] [--days N] [--no-content] [-
 
 ### Moving to Langfuse, Phoenix or a collector
 
-`export-otlp` sends OTLP/HTTP JSON with `gen_ai.*` attributes plus the `langfuse.*` attributes
-Langfuse reads (session id, observation type, input and output). Langfuse accepts HTTP/JSON at
-`/api/public/otel/v1/traces`; check [its OpenTelemetry docs](https://langfuse.com/integrations/native/opentelemetry)
+`export-otlp` is unverified against Langfuse and Phoenix. It sends OTLP/HTTP JSON with `gen_ai.*`
+attributes plus the `langfuse.*` attributes Langfuse reads (session id, observation type, input and
+output). The payload is tested only by round-tripping through tracelite's own receiver. It has not
+been run against a live Langfuse or a live Phoenix, so check the result before you trust it.
+
+Langfuse accepts HTTP/JSON at `/api/public/otel/v1/traces`; check [its OpenTelemetry docs](https://langfuse.com/integrations/native/opentelemetry)
 for the auth headers your version needs. Use `--out file.json` to inspect the payload first and
-`--no-content` to send metadata only. The export format is tested by round-tripping through
-tracelite's own receiver; it has not been tested against a live Langfuse yet.
+`--no-content` to send metadata only.
 
 ### Sending from other apps
 
@@ -149,9 +189,43 @@ Costs are pi's list-price calculation. For subscription providers they are notio
 python3 -m unittest discover -s tests
 ```
 
-Layout: `db.py` (schema, upserts, capture policy hook), `redact.py`, `pi_import.py`,
-`insights.py` (one function per rule), `review.py` (queue, taxonomy, transcript), `otlp.py`,
-`server.py` (HTTP and HTML), `cli.py`, and `pi-extension/tracelite.ts`.
+The suite is run on Python 3.9 and 3.13. Layout: `db.py` (schema, upserts, capture policy hook),
+`redact.py`, `pi_import.py`, `insights.py` (one function per rule), `review.py` (queue, taxonomy,
+transcript), `otlp.py`, `server.py` (HTTP and HTML), `cli.py`, and `pi-extension/tracelite.ts`.
+
+## Troubleshooting
+
+**`python3 -m venv .venv` fails with `ensurepip is not available`.** Install the venv package for
+your Python (on Debian/Ubuntu, `python3-venv` or `python3.12-venv`) and recreate `.venv`.
+
+**`tracelite: command not found` after `pip install .`.** Activate the virtualenv
+(`. .venv/bin/activate`) so `tracelite` is on `PATH`, or run `python3 -m tracelite`.
+
+**`pip install .` writes to `~/.local` instead of the virtualenv.** The virtualenv has no `pip`.
+That happens with some `uv venv` defaults. Recreate it with `python3 -m venv .venv`, or seed pip
+(`uv venv --seed`). Then `python -m pip install .`.
+
+**`Address already in use` on port 7411.** Another process is bound to that port. Stop it, or
+start tracelite with `--port` set to a free port and point clients at that port
+(`TRACELITE_URL` for the pi extension).
+
+**The UI says "No runs yet".** Nothing has been ingested. Follow the quick start POST, run
+`tracelite import-pi` if you have pi session files under `~/.pi/agent/sessions`, or start pi with
+the extension while `tracelite serve` is running.
+
+**`import-pi` reports 0 sessions.** The default directory is `~/.pi/agent/sessions` (override with
+`PI_CODING_AGENT_DIR` or `import-pi --dir`). An empty directory is not an error.
+
+**pi shows `tracelite offline`.** The extension cannot reach `TRACELITE_URL` (default
+`http://127.0.0.1:7411`). Start `tracelite serve` and leave it running. pi keeps working; records
+are retried, and `import-pi` can backfill later.
+
+**`database is locked`.** Another writer held SQLite past the busy timeout. Use one database file
+per server, avoid copying a live `.db`/`-wal` pair, and retry the request.
+
+**A secret still appears in a stored trace.** Redaction is pattern based and can miss values.
+Treat `~/.tracelite/traces.db` like shell history. Set `TRACELITE_CAPTURE=metadata` to drop
+prompts, outputs, and tool I/O.
 
 ## License
 
