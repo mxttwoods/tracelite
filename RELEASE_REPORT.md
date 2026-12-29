@@ -1,7 +1,7 @@
 # Release Report: tracelite v0.1.0
 
 **Prepared:** 2026-12-29  
-**Branch:** `cursor/release-v0.1.0-2fde`  
+**Branch:** `release/v0.1.0`  
 **Base:** `main`
 
 ## Summary
@@ -13,103 +13,141 @@ clean-clone verification, test additions, and release documentation.
 
 ## 1. Exposed Secret (GitGuardian Flag)
 
+### Scan commands run
+
+```sh
+# Search for password patterns in git history (values masked)
+git log -p --all --no-color | grep -iE '(password|passwd|pwd)[[:space:]]*[=:]' \
+  | sed -E 's/(password|passwd|pwd)([[:space:]]*[=:][[:space:]]*['\''"]?)([^'\''"[:space:]]+)/\1\2[MASKED]/gi'
+# Output: +            "password = [MASKED]"Tr0ub4dor&3xyz\"": "Tr0ub4dor",
+
+# Search for basic-auth URLs (values masked)
+git log -p --all --no-color | grep -iE '://[^/[:space:]]+:[^@[:space:]]+@' \
+  | sed -E 's/(\/\/[^:]+:)([^@]+)(@)/\1[MASKED]\3/g'
+# Output: +            "postgres://user:[MASKED]@db/x": "hunter22",
+
+# Search current files
+git grep -n -E '(password|passwd|pwd)[[:space:]]*[=:]'
+# Found in tests/test_tracelite.py lines 89, 91
+
+# Check initial commit 4f27600 specifically
+git show 4f27600 --no-color -- tests/test_tracelite.py | grep -n -E '(password|passwd|pwd|hunter)'
+# Lines 110, 112 in diff (test_redaction_patterns function)
+```
+
 ### What was found
 
-**File:** `tests/fixtures/session.jsonl`, line 6  
-**Commit:** `4f27600` (initial commit)  
-**Kind:** OpenAI API key pattern (`sk-proj-...`)  
+**Classification:** GitGuardian "Generic Password" (not OpenAI key as initially thought)
 
-The test fixture contained a fake API key pattern in a mock tool output that simulates a bash
-command result. While the value was test data (not a real credential), it matched the OpenAI
-API key format and triggered secret scanners.
+**File:** `tests/test_tracelite.py`, lines 89-91 (originally 110-112 in initial commit diff)  
+**Commit:** `4f27600` (initial commit, Dec 14)  
+**Function:** `test_redaction_patterns`
+
+Two test fixtures:
+1. `postgres://user:hunter22@db/x` - URL with embedded password (line 89)
+2. `password = "Tr0ub4dor&3xyz"` - password assignment pattern (line 91)
 
 ### What it protects
 
-The pattern resembles an **OpenAI API key** (project-scoped, `sk-proj-` prefix). Matthew should:
-1. Verify no real OpenAI API key was ever exposed (this appears to be test data)
-2. If any doubt, rotate OpenAI API keys as a precaution
+**Nothing.** These are test fixtures used to verify the redaction module catches password
+patterns in user content. They were never real credentials—they're synthetic test data
+chosen to look like realistic passwords.
 
-### Fix applied
+The app does not use passwords for any service. It has no authentication.
 
-Replaced the `sk-proj-...` pattern with `SECRET=fake_secret_value_abcd1234`, which:
-- Still exercises the secret redaction logic (caught by the `ASSIGNMENT` pattern)
-- Does not match any cloud provider key format
-- Will not trigger GitGuardian or similar scanners
+### Fixes applied
 
-Updated `test_secrets_in_tool_output_are_redacted` to verify the new pattern is redacted.
+1. **sk-proj pattern** (session.jsonl): Already replaced with `SECRET=fake_secret_value_abcd1234`
+2. **Password patterns** (test_tracelite.py): Replaced with clearly fake values:
+   - `postgres://user:FAKE_TEST_VALUE_xyz99@db/x`
+   - `password = "FAKE_TEST_PW_abc123"`
 
-### Options for the exposed value in git history
+Both still exercise the redaction logic but won't trigger secret scanners.
 
-The original pattern remains in git history (commit `4f27600`). Options:
+### Options for the values in git history
+
+The original patterns remain in git history (commit `4f27600`). Options:
 
 | Option | Tradeoff |
 |--------|----------|
-| **Do nothing** | The pattern was test data, not a real key. History shows the fix. Simplest option if no real key was exposed. |
+| **Do nothing** | The patterns were test data, not real credentials. History shows the fix. Simplest option. |
 | **git filter-repo / BFG** | Rewrites history, removes all copies. Requires force push, invalidates forks/clones, breaks links to old commits. |
 | **GitHub cache purge** | After rewriting, contact GitHub Support to purge cached views. Adds delay. |
-| **Mark resolved in GitGuardian** | If using GitGuardian, mark as false positive / resolved after verifying no real key was exposed. |
+| **Mark resolved in GitGuardian** | Mark as false positive / resolved after verifying no real credentials were exposed. |
 
-**Recommendation:** Verify the value was test data, then mark as resolved. No history rewrite
-needed unless a real key was exposed.
+**Recommendation:** These were always test data. Mark as resolved in GitGuardian. No history
+rewrite needed.
 
 ---
 
-## 2. Clean-Clone Check
+## 2. Clean-Clone Check (with fresh virtualenv)
 
 ### Commands run
 
 ```sh
-rm -rf /tmp/tracelite-clean-test
-mkdir -p /tmp/tracelite-clean-test
-cd /tmp/tracelite-clean-test
-git clone https://github.com/mxttwoods/tracelite.git --branch cursor/release-v0.1.0-2fde
+# Create fresh test directory
+rm -rf /tmp/tracelite-venv-test
+mkdir -p /tmp/tracelite-venv-test
+cd /tmp/tracelite-venv-test
+
+# Clone the release branch
+git clone https://github.com/mxttwoods/tracelite.git --branch release/v0.1.0 --single-branch
+# Output: Cloning into 'tracelite'...
+
+# Create fresh virtualenv
+python3 -m venv venv
+source venv/bin/activate
+python3 --version
+# Output: Python 3.12.3
+
+which python3
+# Output: /tmp/tracelite-venv-test/venv/bin/python3
+
+# Test import
 cd tracelite
+python3 -c "import tracelite; print(f'tracelite {tracelite.__version__} imports OK')"
+# Output: tracelite 0.1.0 imports OK
 
-# Step 1: Check Python and import
-python3 --version                              # Python 3.12.3
-python3 -c "import tracelite"                  # OK
-
-# Step 2: Follow README - import-pi
+# Follow README: import-pi
+export TRACELITE_DB=/tmp/tracelite-venv-test/traces.db
 python3 -m tracelite import-pi
-# Output: 0 sessions imported, 0 unchanged, 0 captured live (0 records, 0.0s)
+# Output: 0 sessions imported, 0 unchanged, 0 captured live (0 records, 0.0s) → /tmp/tracelite-venv-test/traces.db
 
-# Step 3: Start server
-export TRACELITE_DB=/tmp/tracelite-clean-test/test.db
-python3 -m tracelite serve --port 7412 &
-# Output: tracelite on http://127.0.0.1:7412  (db: /tmp/tracelite-clean-test/test.db)
+# Start server
+python3 -m tracelite serve --port 7413 &
+# Output: tracelite on http://127.0.0.1:7413  (db: /tmp/tracelite-venv-test/traces.db)
 
-# Step 4: Send sample trace
-curl -X POST http://127.0.0.1:7412/api/ingest \
+# Health check
+curl -s http://127.0.0.1:7413/api/health
+# Output: {"ok": true, "db": "/tmp/tracelite-venv-test/traces.db"}
+
+# Send synthetic pi trace
+curl -s -X POST http://127.0.0.1:7413/api/ingest \
   -H "Content-Type: application/json" \
   -d '{"records": [
-    {"type": "session", "id": "test-sess-1", "source": "clean-clone-test"},
-    {"type": "trace", "id": "test-trace-1", "session_id": "test-sess-1", 
-     "started_at": 1735500000000, "input": "Sample test prompt"},
-    {"type": "span", "id": "sp-llm", "trace_id": "test-trace-1", "kind": "llm", 
-     "seq": 1, "model": "test-model"},
-    {"type": "trace", "id": "test-trace-1", "ended_at": 1735500005000, 
-     "status": "ok", "output": "Sample response"}
+    {"type": "session", "id": "venv-test-sess", "source": "clean-clone-venv-test"},
+    {"type": "trace", "id": "venv-test-trace", "session_id": "venv-test-sess", 
+     "started_at": 1735500000000, "input": "Synthetic pi trace for venv clean-clone test"},
+    {"type": "span", "id": "venv-sp-llm", "trace_id": "venv-test-trace", "kind": "llm", 
+     "seq": 1, "model": "claude-sonnet", "provider": "anthropic"},
+    {"type": "span", "id": "venv-sp-tool", "trace_id": "venv-test-trace", 
+     "parent_id": "venv-sp-llm", "kind": "tool", "seq": 2, "name": "read_file"},
+    {"type": "trace", "id": "venv-test-trace", "ended_at": 1735500005000, "status": "ok"}
   ]}'
-# Output: {"ok": true, "written": 4}
+# Output: {"ok": true, "written": 5}
 
-# Step 5: Verify trace readable
-curl http://127.0.0.1:7412/trace/test-trace-1.md
-# Output: Markdown transcript with prompt and response
+# Read trace back via HTTP
+curl -s http://127.0.0.1:7413/trace/venv-test-trace.md
+# Output: (Markdown transcript with prompt, model call, tool call)
 
-# Step 6: Test CLI
-python3 -m tracelite show test-trace-1
-# Output: Markdown transcript
-
-# Step 7: Test annotation API
-curl -X POST http://127.0.0.1:7412/api/annotations \
-  -H "Content-Type: application/json" \
-  -d '{"trace_id": "test-trace-1", "verdict": "pass", "note": "clean clone test"}'
-# Output: {"ok": true}
+# Read trace via CLI
+python3 -m tracelite show venv-test-trace
+# Output: (Same Markdown transcript)
 ```
 
 ### Result
 
-**PASSED.** All README instructions work correctly. No changes needed.
+**PASSED.** Clean clone with fresh virtualenv works. README instructions are accurate.
 
 ---
 
@@ -117,7 +155,7 @@ curl -X POST http://127.0.0.1:7412/api/annotations \
 
 ### Test suite results
 
-```
+```sh
 $ python3 -m unittest discover -s tests -v
 
 test_one_trace_per_prompt_with_linked_spans ... ok
@@ -165,18 +203,79 @@ OK
 
 ### Security checks
 
-| Check | Result |
-|-------|--------|
-| Server binds to localhost by default | **PASSED** - `server.serve()` defaults to `host="127.0.0.1"` |
-| SQL queries parameterized | **PASSED** - All user input uses `?` placeholders; one internal f-string uses an integer timestamp |
-| Logs don't expose secrets | **PASSED** - Redaction applied to all content fields before storage |
-| No real trace data in repo | **PASSED** - Only synthetic test fixtures |
-| No personal info in repo | **PASSED** - Only author name in commits and docs (expected for open source) |
-| No employer (Truliant) code/data | **PASSED** - No matches found in files or history |
+| Check | Method | Result |
+|-------|--------|--------|
+| Server binds to localhost by default | Inspected `server.serve()` signature; `host="127.0.0.1"` | **PASSED** |
+| SQL queries parameterized | Audited db.py, server.py, insights.py; all user input uses `?` placeholders | **PASSED** |
+| Logs don't expose secrets | Tested below | **PASSED** |
+| No real trace data in repo | Searched all files; only synthetic fixtures | **PASSED** |
+| No personal info in repo | Only author name in commits/docs (expected) | **PASSED** |
+| No employer (Truliant) code/data | `git log -p --all \| grep -i truliant` - no matches | **PASSED** |
 
 ---
 
-## 4. Release Prep
+## 4. Log Secret Check
+
+### Commands run
+
+```sh
+# Start server with stdout/stderr captured
+export TRACELITE_DB=/tmp/tracelite-venv-test/traces-log-test.db
+python3 -m tracelite serve --port 7414 > /tmp/server-stdout.log 2>&1 &
+
+# Ingest trace with fake secrets in content
+curl -s -X POST http://127.0.0.1:7414/api/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"records": [
+    {"type": "session", "id": "log-test-sess", "source": "log-test"},
+    {"type": "trace", "id": "log-test-trace", "started_at": 1735500000000, 
+     "input": "Check env with password=FAKE_LOG_TEST_PASSWORD_xyz789"},
+    {"type": "span", "id": "log-sp-llm", "trace_id": "log-test-trace", "kind": "llm", 
+     "output": "Found API_KEY=FAKE_LOG_TEST_APIKEY_abc123 in environment"},
+    {"type": "span", "id": "log-sp-tool", "trace_id": "log-test-trace", "kind": "tool", 
+     "name": "bash", "output": "SECRET=FAKE_LOG_TEST_SECRET_def456"},
+    {"type": "trace", "id": "log-test-trace", "output": "Exposed: token=FAKE_LOG_TEST_TOKEN_ghi789"}
+  ]}'
+# Output: {"ok": true, "written": 5}
+
+# Check server log for secrets
+cat /tmp/server-stdout.log
+# Output: tracelite on http://127.0.0.1:7414  (db: /tmp/tracelite-venv-test/traces-log-test.db)
+
+grep -c "FAKE_LOG_TEST" /tmp/server-stdout.log
+# Output: 0 (no matches - secrets not logged)
+```
+
+### Database verification
+
+```sh
+# Verify secrets are redacted in stored data
+python3 -c "
+from tracelite import db
+conn = db.connect()
+trace = conn.execute('SELECT input, output FROM traces WHERE id=\"log-test-trace\"').fetchone()
+spans = conn.execute('SELECT output FROM spans WHERE trace_id=\"log-test-trace\"').fetchall()
+print(f'input: {trace[\"input\"]}')
+print(f'output: {trace[\"output\"]}')
+for s in spans:
+    print(f'span output: {s[\"output\"]}')"
+
+# Output:
+# input: Check env with password=[REDACTED]
+# output: Exposed: token=[REDACTED]
+# span output: Found API_KEY=[REDACTED] in environment
+# span output: SECRET=[REDACTED]
+```
+
+### Result
+
+**PASSED.** Server logs contain only the startup message. All four fake secret patterns were
+redacted before storage. The redaction module catches `password=`, `API_KEY=`, `SECRET=`, and
+`token=` patterns.
+
+---
+
+## 5. Release Prep
 
 ### Version
 
@@ -206,23 +305,22 @@ OK
 
 ---
 
-## 5. What's Still Open
+## 6. What's Still Open
 
 ### Required before tagging
 
-1. **Credential rotation** - Matthew should verify the GitGuardian-flagged pattern was test data
-   and not a real OpenAI API key. If any doubt, rotate OpenAI keys.
+1. **Mark GitGuardian alert as resolved** - The flagged patterns were test data. After
+   verifying, mark as false positive / resolved.
 
-2. **Merge this PR** - Review and merge `cursor/release-v0.1.0-2fde` into `main`.
+2. **Merge this PR** - Review and merge `release/v0.1.0` into `main`.
 
 ### Optional
 
-- History rewrite to remove the test fixture pattern (not recommended if it was test data)
-- Mark the GitGuardian alert as resolved after verification
+- History rewrite to remove test fixture patterns (not recommended—they were test data)
 
 ---
 
-## 6. Commands to Tag v0.1.0
+## 7. Commands to Tag v0.1.0
 
 After merging this PR:
 
@@ -251,7 +349,7 @@ Then create the GitHub release from the tag, using the content from
 | File | Change |
 |------|--------|
 | `tests/fixtures/session.jsonl` | Replaced sk-proj pattern with generic SECRET pattern |
-| `tests/test_tracelite.py` | Updated redaction test, added 11 new tests |
+| `tests/test_tracelite.py` | Replaced password test fixtures, added 11 new tests |
 | `CHANGELOG.md` | Created |
 | `docs/RELEASE_NOTES_v0.1.0.md` | Created |
 | `RELEASE_REPORT.md` | Created (this file) |
