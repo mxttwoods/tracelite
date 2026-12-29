@@ -75,6 +75,12 @@ class RedactionRedteamTest(unittest.TestCase):
         self.assertNotIn("sk-", applied)
         self.assertNotIn("BBBB", applied)
 
+    def test_rt15_stripe_and_npm_tokens_are_redacted(self):
+        stripe = "sk_" + "live_" + ("ab" * 13)
+        npm = "npm_" + ("ab" * 16)
+        self.assertNotIn(stripe, redact.redact_secrets("key " + stripe))
+        self.assertNotIn(npm, redact.redact_secrets("token " + npm))
+
 
 class HttpRedteamTest(unittest.TestCase):
     @classmethod

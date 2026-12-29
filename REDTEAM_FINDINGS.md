@@ -179,6 +179,16 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** decode chunked bodies, or reject Transfer-Encoding: chunked with 411/400.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt14_chunked_ingest_is_accepted_or_rejected_cleanly`
 
+### RT-15 — Stripe `sk_live_` and npm tokens are not redacted
+- **Severity:** med
+- **Repro:**
+  ```sh
+  python3 -c 'from tracelite.redact import redact_secrets; s="sk_"+"live_"+"ab"*13; n="npm_"+"ab"*16; print(redact_secrets(s)); print(redact_secrets(n))'
+  ```
+- **Actual:** both values are returned unchanged. The OpenAI pattern requires `sk-` (hyphen), so `sk_live_` / `sk_test_` miss. There is no npm token pattern. README says redacted mode replaces "API keys, tokens".
+- **Expected:** Stripe secret keys and npm tokens are replaced with a `[REDACTED:…]` marker.
+- **Test:** `tests.test_redteam.RedactionRedteamTest.test_rt15_stripe_and_npm_tokens_are_redacted`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
