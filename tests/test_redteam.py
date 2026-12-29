@@ -213,6 +213,31 @@ class HttpRedteamTest(unittest.TestCase):
             self.assertNotIn(b"Traceback", body)
             self.assertNotIn(b"File \"", body)
 
+    def test_rt14_chunked_ingest_is_accepted_or_rejected_cleanly(self):
+        port = self.httpd.server_address[1]
+        payload = json.dumps({
+            "records": [{"type": "trace", "id": "chunked-1", "started_at": 1,
+                         "input": "chunked", "status": "ok"}]
+        }).encode()
+        chunk = f"{len(payload):x}\r\n".encode() + payload + b"\r\n0\r\n\r\n"
+        sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+        sock.sendall(
+            b"POST /api/ingest HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+            b"Content-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n" + chunk
+        )
+        sock.settimeout(2)
+        data = sock.recv(500)
+        sock.close()
+        row = db.connect(self.tmp, init=False).execute(
+            "SELECT input FROM traces WHERE id='chunked-1'").fetchone()
+        stored = row["input"] if row else None
+        # Either decode the chunked body and store the trace, or reject with 4xx.
+        # Current behavior: HTTP 200 written 0, nothing stored.
+        self.assertTrue(
+            stored == "chunked" or data.startswith(b"HTTP/1.0 4") or data.startswith(b"HTTP/1.1 4"),
+            f"chunked ingest neither stored nor rejected: resp={data!r} stored={stored!r}",
+        )
+
 
 class DbCliRedteamTest(unittest.TestCase):
     def test_rt13_connect_opens_older_partial_schema(self):

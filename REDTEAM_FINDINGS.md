@@ -172,6 +172,13 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** migrate missing columns, or refuse with a clear error that names the schema mismatch. Existing rows should remain readable after upgrade.
 - **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt13_connect_opens_older_partial_schema`
 
+### RT-14 — Chunked POST /api/ingest returns 200 and writes nothing
+- **Severity:** med
+- **Repro:** send `POST /api/ingest` with `Transfer-Encoding: chunked` and a JSON body (no Content-Length).
+- **Actual:** HTTP 200 `{"ok": true, "written": 0}`. The stdlib handler does not decode chunked bodies; `_body()` reads Content-Length 0 and `json.loads(b"{}")` succeeds on the empty read. The client thinks ingest worked.
+- **Expected:** decode chunked bodies, or reject Transfer-Encoding: chunked with 411/400.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt14_chunked_ingest_is_accepted_or_rejected_cleanly`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
