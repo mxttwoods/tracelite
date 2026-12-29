@@ -48,7 +48,7 @@ class ImportTest(unittest.TestCase):
     def test_secrets_in_tool_output_are_redacted(self):
         pi_import.import_dir(self.conn, self.root)
         out = self.conn.execute("SELECT output FROM spans WHERE kind='tool' AND status='error'").fetchone()[0]
-        self.assertNotIn("sk-proj-abcdefghijklmnop", out)
+        self.assertNotIn("fake_secret_value_abcd1234", out)
         self.assertIn("[REDACTED", out)
 
     def test_plugin_takeover_skips_session_and_drops_overlapping_imports(self):
@@ -86,9 +86,9 @@ class IngestTest(unittest.TestCase):
     def test_redaction_patterns(self):
         cases = {
             "Authorization: Bearer abcdef1234567890abcdef": "abcdef1234567890",
-            "postgres://user:hunter22@db/x": "hunter22",
+            "postgres://user:FAKE_TEST_VALUE_xyz99@db/x": "FAKE_TEST_VALUE_xyz99",
             "AKIAABCDEFGHIJKLMNOP": "AKIAABCDEFGHIJKLMNOP",
-            "password = \"Tr0ub4dor&3xyz\"": "Tr0ub4dor",
+            "password = \"FAKE_TEST_PW_abc123\"": "FAKE_TEST_PW_abc123",
         }
         for text, secret in cases.items():
             self.assertNotIn(secret, redact.redact_secrets(text), text)
@@ -203,9 +203,14 @@ class ServerTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
 
-    def req(self, path, body=None, ctype="application/json"):
+    def req(self, path, body=None, ctype="application/json", headers=None):
         data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
-        r = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": ctype})
+        hdrs = {"Content-Type": ctype}
+        if body is not None:
+            hdrs["Origin"] = self.base
+        if headers:
+            hdrs.update(headers)
+        r = urllib.request.Request(self.base + path, data=data, headers=hdrs)
         try:
             with urllib.request.urlopen(r) as resp:
                 return resp.status, resp.read().decode()
@@ -241,6 +246,130 @@ class ServerTest(unittest.TestCase):
 
     def test_otlp_endpoint_rejects_protobuf(self):
         self.assertEqual(self.req("/v1/traces", b"\x0a\x00", "application/x-protobuf")[0], 415)
+
+
+class StartupTest(unittest.TestCase):
+    """Tests for database initialization and startup scenarios."""
+
+    def test_database_creates_schema_on_connect(self):
+        conn = db.connect(":memory:")
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        self.assertTrue({"sessions", "traces", "spans", "annotations"} <= tables)
+        conn.close()
+
+    def test_database_persists_to_file(self):
+        tmp = Path(tempfile.mkdtemp()) / "test.db"
+        conn = db.connect(tmp)
+        db.ingest(conn, [{"type": "trace", "id": "persisted", "input": "test", "started_at": 1}], POLICY)
+        conn.close()
+        self.assertTrue(tmp.exists())
+        conn2 = db.connect(tmp, init=False)
+        t = conn2.execute("SELECT * FROM traces WHERE id='persisted'").fetchone()
+        self.assertIsNotNone(t)
+        self.assertEqual(t["input"], "test")
+        conn2.close()
+        tmp.unlink()
+
+    def test_restart_with_existing_database_preserves_data(self):
+        tmp = Path(tempfile.mkdtemp()) / "restart.db"
+        conn1 = db.connect(tmp)
+        db.ingest(conn1, [
+            {"type": "session", "id": "s1", "source": "test"},
+            {"type": "trace", "id": "t1", "session_id": "s1", "input": "original", "started_at": 1},
+            {"type": "span", "id": "sp1", "trace_id": "t1", "kind": "llm", "seq": 1}
+        ], POLICY)
+        conn1.close()
+        conn2 = db.connect(tmp, init=False)
+        db.ingest(conn2, [{"type": "trace", "id": "t2", "input": "new trace", "started_at": 2}], POLICY)
+        traces = conn2.execute("SELECT id, input FROM traces ORDER BY started_at").fetchall()
+        self.assertEqual(len(traces), 2)
+        self.assertEqual(traces[0]["input"], "original")
+        self.assertEqual(traces[1]["input"], "new trace")
+        conn2.close()
+        tmp.unlink()
+
+
+class MalformedInputTest(unittest.TestCase):
+    """Tests for handling malformed or invalid input."""
+
+    def setUp(self):
+        self.conn = db.connect(":memory:")
+
+    def test_record_without_id_is_rejected(self):
+        with self.assertRaises(ValueError):
+            db.ingest(self.conn, [{"type": "trace", "input": "no id"}], POLICY)
+
+    def test_unknown_record_type_is_skipped(self):
+        n = db.ingest(self.conn, [{"type": "unknown", "id": "x", "data": "ignored"}], POLICY)
+        self.assertEqual(n, 0)
+
+    def test_empty_records_list_works(self):
+        n = db.ingest(self.conn, [], POLICY)
+        self.assertEqual(n, 0)
+
+    def test_very_long_content_is_truncated(self):
+        policy = redact.Policy("redacted", 100)
+        long_text = "x" * 500
+        db.ingest(self.conn, [{"type": "trace", "id": "long", "input": long_text, "started_at": 1}], policy)
+        t = self.conn.execute("SELECT input FROM traces WHERE id='long'").fetchone()
+        self.assertLess(len(t["input"]), 200)
+        self.assertIn("chars cut", t["input"])
+
+
+class ServerBadInputTest(unittest.TestCase):
+    """Tests for server handling of malformed requests."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = Path(tempfile.mkdtemp()) / "bad.db"
+        db.connect(cls.tmp).close()
+        server.Handler.db_path = cls.tmp
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.httpd.verbose = False
+        threading.Thread(target=cls.httpd.serve_forever, daemon=True).start()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def req(self, path, body=None, ctype="application/json", headers=None):
+        data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
+        hdrs = {"Content-Type": ctype}
+        if body is not None:
+            hdrs["Origin"] = self.base
+        if headers:
+            hdrs.update(headers)
+        r = urllib.request.Request(self.base + path, data=data, headers=hdrs)
+        try:
+            with urllib.request.urlopen(r) as resp:
+                return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode()
+
+    def test_invalid_json_returns_400(self):
+        code, body = self.req("/api/ingest", b"not json")
+        self.assertEqual(code, 400)
+
+    def test_missing_trace_id_in_annotation_returns_400(self):
+        code, body = self.req("/api/annotations", {"verdict": "pass"})
+        self.assertEqual(code, 400)
+
+    def test_health_endpoint_works(self):
+        code, body = self.req("/api/health")
+        self.assertEqual(code, 200)
+        self.assertTrue(json.loads(body)["ok"])
+
+
+class LocalhostBindingTest(unittest.TestCase):
+    """Verify the server binds only to localhost by default."""
+
+    def test_default_bind_is_localhost(self):
+        import inspect
+        sig = inspect.signature(server.serve)
+        host_default = sig.parameters["host"].default
+        self.assertEqual(host_default, "127.0.0.1")
 
 
 if __name__ == "__main__":

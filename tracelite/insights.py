@@ -73,7 +73,11 @@ def _short(text, n=80):
 
 def _bash_command(args_json):
     try:
-        cmd = json.loads(args_json or "{}").get("command", "")
+        try:
+            parsed = json.loads(args_json or "{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            parsed = {}
+        cmd = parsed.get("command", "") if isinstance(parsed, dict) else ""
     except (ValueError, AttributeError):
         return ""
     return cmd

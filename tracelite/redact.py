@@ -12,41 +12,67 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
+from urllib.parse import unquote
+
+# Invisible characters used to split a key so a naive pattern misses it.
+_INVISIBLE = dict.fromkeys(map(ord, "\x00\u200b\u200c\u200d\u2060\ufeff"), None)
+_UNICODE_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 # (name, substring hints, pattern). A pattern only runs when one of its hints appears in the
 # lowercased text, which keeps redaction fast on large tool outputs.
+# Leading word boundaries are omitted so a key glued to a letter ("Ask-proj-...") still matches.
 PATTERNS = [
     ("private-key", ("private key",), re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----")),
-    ("anthropic-key", ("sk-ant-",), re.compile(r"\bsk-ant-[A-Za-z0-9_\-]{20,}")),
-    ("openai-key", ("sk-",), re.compile(r"\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")),
-    ("aws-access-key", ("akia", "asia"), re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("github-token", ("gh", "github_pat_"), re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
-    ("slack-token", ("xox",), re.compile(r"\bxox[abprs]-[A-Za-z0-9\-]{10,}")),
-    ("google-key", ("aiza",), re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
-    ("jwt", ("eyj",), re.compile(r"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
-    ("bearer", ("bearer",), re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._\-+/=]{16,}")),
+    ("anthropic-key", ("sk-ant-",), re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}")),
+    ("openai-key", ("sk-",), re.compile(r"sk-(?:proj-|svcacct-)?[A-Za-z0-9_\-]{20,}")),
+    ("stripe-key", ("sk_live_", "sk_test_", "rk_live_", "rk_test_"),
+     re.compile(r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}")),
+    ("npm-token", ("npm_",), re.compile(r"npm_[A-Za-z0-9]{20,}")),
+    ("aws-access-key", ("akia", "asia"), re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}")),
+    ("github-token", ("gh", "github_pat_"), re.compile(r"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,})")),
+    ("slack-token", ("xox",), re.compile(r"xox[abprs]-[A-Za-z0-9\-]{10,}")),
+    ("google-key", ("aiza",), re.compile(r"AIza[0-9A-Za-z_\-]{35}")),
+    ("jwt", ("eyj",), re.compile(r"eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,}")),
+    ("bearer", ("bearer",), re.compile(r"(?i)bearer\s+[A-Za-z0-9._\-+/=]{16,}")),
     ("url-credentials", ("@",), re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)")),
 ]
-# KEY=value style assignments where the key names a secret and the value looks random.
+# KEY=value and JSON "key":"value" assignments where the key names a secret and the value looks random.
 ASSIGNMENT = re.compile(
-    r"(?i)(api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key|private[_-]?key)([A-Za-z0-9_]*)"
-    r"(\s*[:=]\s*['\"]?)([^\s'\"]{12,})"
+    r"(?i)(?P<keyq>['\"]?)"
+    r"(?P<key>api[_-]?key|secret|token|passw(?:or)?d|access[_-]?key|private[_-]?key)"
+    r"(?P<keysuf>[A-Za-z0-9_]*)"
+    r"(?P=keyq)"
+    r"(?P<sep>\s*[:=]\s*)"
+    r"(?P<valq>['\"]?)"
+    r"(?P<val>[^\s'\"]{12,})"
 )
 ASSIGNMENT_HINTS = ("key", "secret", "token", "passw")
 
 
 def _assignment(m: "re.Match[str]") -> str:
-    value = m.group(4)
+    value = m.group("val")
     if any(c.isdigit() for c in value) and any(c.isalpha() for c in value):
-        return f"{m.group(1)}{m.group(2)}{m.group(3)}[REDACTED]"
+        return f"{m.group('keyq')}{m.group('key')}{m.group('keysuf')}{m.group('keyq')}{m.group('sep')}{m.group('valq')}[REDACTED]"
     return m.group(0)
 
 
+def _normalize(text: str) -> str:
+    """Undo cheap obfuscation so the same patterns still see the secret."""
+    text = text.translate(_INVISIBLE)
+    if "\\u" in text:
+        text = _UNICODE_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+    if "%" in text:
+        text = unquote(text)
+    return text
+
+
 def redact_secrets(text: str) -> str:
+    text = _normalize(text)
     low = text.lower()
     for name, hints, pattern in PATTERNS:
         if any(h in low for h in hints):
             text = pattern.sub(f"[REDACTED:{name}]", text)
+            low = text.lower()
     if any(h in low for h in ASSIGNMENT_HINTS):
         text = ASSIGNMENT.sub(_assignment, text)
     return text
@@ -78,8 +104,10 @@ class Policy:
         if self.mode == "metadata":
             if field != "error":
                 return None
-            return redact_secrets(truncate(value, 300))
-        # Truncate before redacting: the cut text is never stored, and scanning only what
-        # is kept makes huge tool outputs cheap.
-        value = truncate(value, self.max_chars)
-        return redact_secrets(value) if self.mode == "redacted" else value
+            # Redact first so a secret that straddles the cut cannot leave a fragment.
+            return truncate(redact_secrets(value), 300)
+        # Redact before truncating for the same reason: truncation must not split a secret
+        # into an unredacted prefix or suffix that then gets stored.
+        if self.mode == "redacted":
+            value = redact_secrets(value)
+        return truncate(value, self.max_chars)

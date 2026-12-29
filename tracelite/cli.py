@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -49,6 +50,17 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     path = Path(args.db) if args.db else db.default_path()
 
+    try:
+        return _run(args, path)
+    except sqlite3.DatabaseError as exc:
+        print(f"cannot open database {path}: {exc}", file=sys.stderr)
+        return 1
+    except KeyError as exc:
+        print(f"not found: {exc}", file=sys.stderr)
+        return 1
+
+
+def _run(args, path: Path) -> int:
     if args.cmd == "serve":
         from .server import serve
         serve(args.host, args.port, path, args.watch_pi, args.verbose)
@@ -76,7 +88,13 @@ def main(argv=None) -> int:
         since = int(time.time() * 1000) - args.days * DAY if args.days else 0
         ids = [r[0] for r in conn.execute("SELECT id FROM traces WHERE COALESCE(started_at,0) >= ? ORDER BY started_at",
                                           (since,))]
-        headers = dict(h.split("=", 1) for h in args.header)
+        headers = {}
+        for raw in args.header:
+            if "=" not in raw:
+                print("each --header must be K=V", file=sys.stderr)
+                return 2
+            key, value = raw.split("=", 1)
+            headers[key] = value
         if args.out:
             Path(args.out).write_text(json.dumps(otlp.to_otlp(conn, ids, content=not args.no_content)))
             print(f"wrote {len(ids)} runs to {args.out}")

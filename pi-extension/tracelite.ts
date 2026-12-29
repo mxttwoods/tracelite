@@ -169,7 +169,7 @@ export default function tracelite(pi: ExtensionAPI) {
 		const m: any = event.message;
 		if (m?.role !== "assistant" || !trace) return;
 		const now = Date.now();
-		const t = turn ?? { spanId: randomUUID(), startedAt: now, httpErrors: [] };
+		const t = turn ?? { spanId: randomUUID(), startedAt: now, firstTokenAt: undefined, httpErrors: [] };
 		const content: any[] = Array.isArray(m.content) ? m.content : [];
 		const calls = content.filter((c) => c?.type === "toolCall");
 		for (const c of calls) toolParent.set(c.id, t.spanId);

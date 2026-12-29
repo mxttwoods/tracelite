@@ -126,7 +126,12 @@ def clustering_prompt(conn) -> str:
 
 
 def _fmt_ts(ms):
-    return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M:%S") if ms else "?"
+    if not ms:
+        return "?"
+    try:
+        return datetime.fromtimestamp(int(ms) / 1000).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return str(ms)
 
 
 def transcript(conn, trace_id: str, max_chars: int = 3000) -> str:
@@ -145,7 +150,11 @@ def transcript(conn, trace_id: str, max_chars: int = 3000) -> str:
              f"({t['tool_errors']} failed), ${t['cost'] or 0:.4f}", "", "## User prompt", "", cut(t["input"]), ""]
     for s in conn.execute("SELECT * FROM spans WHERE trace_id = ? ORDER BY seq, started_at", (trace_id,)):
         if s["kind"] == "llm":
-            calls = json.loads(s["attrs"] or "{}").get("tool_calls") or []
+            try:
+                attrs = json.loads(s["attrs"] or "{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                attrs = {}
+            calls = attrs.get("tool_calls") or [] if isinstance(attrs, dict) else []
             lines += [f"## Assistant ({s['model']}, stop: {s['stop_reason']})", ""]
             if s["output"]:
                 lines += [cut(s["output"]), ""]

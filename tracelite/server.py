@@ -1,6 +1,7 @@
 """HTTP server: ingest endpoints plus a server-rendered UI. Standard library only.
 
 Binds to 127.0.0.1 by default. There is no authentication, so don't expose it.
+State-changing requests from another origin are rejected.
 """
 from __future__ import annotations
 
@@ -26,7 +27,36 @@ def esc(v) -> str:
 def fmt_ts(ms, with_date=True):
     if not ms:
         return ""
-    return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M" if with_date else "%H:%M:%S")
+    try:
+        ms = int(ms)
+        return datetime.fromtimestamp(ms / 1000).strftime("%Y-%m-%d %H:%M" if with_date else "%H:%M:%S")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return str(ms)
+
+
+def load_attrs(raw):
+    if not raw:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def query_int(qs, name, default):
+    raw = (qs.get(name) or [str(default)])[0]
+    if raw in ("", None):
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < db.SQLITE_INT_MIN or value > db.SQLITE_INT_MAX:
+        raise ValueError(f"{name} is out of range")
+    return value
 
 
 def fmt_dur(ms):
@@ -148,8 +178,13 @@ def page(title, body, active="/"):
 
 
 def window(qs):
-    days = int((qs.get("days") or ["30"])[0] or 30)
-    return days, (int(time.time() * 1000) - days * DAY if days > 0 else 0)
+    days = query_int(qs, "days", 30)
+    if days < 0:
+        raise ValueError("days must be an integer")
+    since = int(time.time() * 1000) - days * DAY if days > 0 else 0
+    if since < db.SQLITE_INT_MIN or since > db.SQLITE_INT_MAX:
+        raise ValueError("days is out of range")
+    return days, since
 
 
 def window_links(days, base):
@@ -208,8 +243,14 @@ def daily_chart(conn, since):
         return ""
     # Fill in days with no runs so the x axis is real time.
     from datetime import date, timedelta
+    rows = [r for r in rows if r["d"]]
+    if len(rows) < 2:
+        return ""
     have = {r["d"]: r for r in rows}
-    day, last = date.fromisoformat(rows[0]["d"]), date.fromisoformat(rows[-1]["d"])
+    try:
+        day, last = date.fromisoformat(rows[0]["d"]), date.fromisoformat(rows[-1]["d"])
+    except ValueError:
+        return ""
     rows = []
     while day <= last:
         rows.append(have.get(day.isoformat(), {"d": day.isoformat(), "n": 0, "bad": 0}))
@@ -292,7 +333,9 @@ def traces_page(conn, qs):
     if f["session"]:
         where.append("session_id = ?")
         args.append(f["session"])
-    offset = int(f["offset"] or 0)
+    offset = query_int(qs, "offset", 0)
+    if offset < 0:
+        raise ValueError("offset must be an integer")
     sql = " AND ".join(where)
     total = conn.execute(f"SELECT COUNT(*) FROM trace_stats WHERE {sql}", args).fetchone()[0]
     rows = conn.execute(f"SELECT * FROM trace_stats WHERE {sql} ORDER BY started_at DESC LIMIT 100 OFFSET ?",
@@ -385,13 +428,13 @@ def waterfall(t, spans):
                     f'<div class="bar {cls}" style="left:{100 * a / total:.2f}%;width:{100 * max(b - a, 0) / total:.2f}%">'
                     f'</div></div><div class="mono muted" style="text-align:right">{fmt_dur(b - a)}</div></div>')
     more = f'<p class="muted">…{len(spans) - 400} more steps not drawn.</p>' if len(spans) > 400 else ""
-    approx = any(json.loads(s["attrs"] or "{}").get("approx_timing") for s in spans[:5])
+    approx = any(load_attrs(s["attrs"]).get("approx_timing") for s in spans[:5])
     note = '<p class="muted">Imported from a session file: timings are approximate.</p>' if approx else ""
     return f'<div class="wf">{"".join(rows)}</div>{more}{note}'
 
 
 def span_detail(s):
-    attrs = json.loads(s["attrs"] or "{}")
+    attrs = load_attrs(s["attrs"])
     dur = fmt_dur((s["ended_at"] or 0) - (s["started_at"] or 0)) if s["ended_at"] and s["started_at"] else ""
     if s["kind"] == "llm":
         title = f"<b>model</b> <span class=mono>{esc((s['model'] or '').split('/')[-1])}</span>"
@@ -515,9 +558,95 @@ def taxonomy_page(conn, qs):
 
 # --- handler ----------------------------------------------------------------------------
 
+class SameOrigin:
+    """Reject cross-origin writes and DNS-rebinding Host headers.
+
+    Browsers attach Origin on cross-site POSTs and will not let the page choose
+    the value. Compare that origin to Host, and use Referer when Origin is
+    absent. Origin "null" is a cross-site signal and is rejected. The review
+    form is a browser POST, so /annotate/ requires Origin or Referer. API
+    clients such as the pi extension, curl, and OTLP exporters send neither
+    header and stay allowed. A matching Origin is not enough on its own: Host
+    must be localhost, 127.0.0.1, ::1, or the address serve() was given, on
+    the bound port.
+    """
+
+    LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
+    @staticmethod
+    def host_allowed(headers, bind_host, bind_port) -> bool:
+        return SameOrigin._allowed_host(headers.get("Host"), bind_host, bind_port)
+
+    @staticmethod
+    def permitted(headers, bind_host, bind_port, require_origin=False) -> bool:
+        if not SameOrigin.host_allowed(headers, bind_host, bind_port):
+            return False
+        origin = (headers.get("Origin") or "").strip()
+        referer = (headers.get("Referer") or headers.get("Referrer") or "").strip()
+        if origin.lower() == "null":
+            return False
+        if not origin and not referer:
+            return not require_origin
+        host = headers.get("Host")
+        return SameOrigin._matches(origin or referer, host)
+
+    @staticmethod
+    def _hostname(host) -> str:
+        host = (host or "").strip().lower()
+        if host.startswith("["):
+            end = host.find("]")
+            return host[1:end] if end != -1 else ""
+        if host.count(":") == 1:
+            name, port = host.rsplit(":", 1)
+            if port.isdigit():
+                return name
+        return host
+
+    @staticmethod
+    def _host_port(host):
+        host = (host or "").strip()
+        if host.startswith("["):
+            end = host.find("]")
+            if end == -1:
+                return None
+            rest = host[end + 1:]
+            if rest.startswith(":") and rest[1:].isdigit():
+                return int(rest[1:])
+            return None
+        if host.count(":") == 1:
+            _, port = host.rsplit(":", 1)
+            if port.isdigit():
+                return int(port)
+        return None
+
+    @staticmethod
+    def _allowed_host(host, bind_host, bind_port) -> bool:
+        name = SameOrigin._hostname(host)
+        if not name:
+            return False
+        port = SameOrigin._host_port(host)
+        if port is not None and bind_port is not None and port != int(bind_port):
+            return False
+        if name in SameOrigin.LOOPBACK:
+            return True
+        bind = SameOrigin._hostname(bind_host)
+        return bool(bind) and name == bind
+
+    @staticmethod
+    def _matches(url, host) -> bool:
+        host = (host or "").strip().lower()
+        if not host or url.lower() == "null":
+            return False
+        parts = urlparse(url)
+        if parts.scheme.lower() != "http" or not parts.netloc:
+            return False
+        return parts.netloc.lower() == host
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "tracelite"
     db_path: Path = db.default_path()
+    bind_host = "127.0.0.1"
 
     def log_message(self, fmt, *args):  # quiet by default
         if self.server.verbose:  # type: ignore[attr-defined]
@@ -543,12 +672,29 @@ class Handler(BaseHTTPRequestHandler):
         self._send(303, "", headers={"Location": loc})
 
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        encoding = (self.headers.get("Transfer-Encoding") or "").lower()
+        if "chunked" in encoding:
+            raise ValueError("chunked bodies are not supported")
+        raw_len = self.headers.get("Content-Length")
+        if raw_len in (None, ""):
+            n = 0
+        else:
+            try:
+                n = int(raw_len)
+            except ValueError as exc:
+                raise ValueError("invalid Content-Length") from exc
+        if n < 0:
+            raise ValueError("invalid Content-Length")
         if n > 64 * 1024 * 1024:
             raise ValueError("body too large")
         return self.rfile.read(n)
 
+    def _bound_port(self):
+        return self.server.server_address[1]
+
     def do_GET(self):
+        if not SameOrigin.host_allowed(self.headers, self.bind_host, self._bound_port()):
+            return self._send(403, "forbidden host", "text/plain")
         url = urlparse(self.path)
         qs = parse_qs(url.query)
         conn = self._conn()
@@ -584,29 +730,44 @@ class Handler(BaseHTTPRequestHandler):
                 html_ = trace_page(conn, tid, qs)
                 return self._send(200, html_) if html_ else self._send(404, page("Not found", "<h1>Run not found</h1>"))
             return self._send(404, page("Not found", "<h1>Not found</h1>"))
+        except ValueError as exc:
+            return self._send(400, page("Bad request", f"<h1>Bad request</h1><p>{esc(exc)}</p>"))
         except Exception:
             traceback.print_exc()
-            return self._send(500, page("Error", f"<h1>Error</h1><pre>{esc(traceback.format_exc())}</pre>"))
+            return self._send(500, page("Error", "<h1>Error</h1><p>internal error</p>"))
         finally:
             conn.close()
 
     def do_POST(self):
         url = urlparse(self.path)
+        require_origin = url.path.startswith("/annotate/")
+        if not SameOrigin.permitted(self.headers, self.bind_host, self._bound_port(), require_origin):
+            return self._json(403, {"error": "cross-origin request rejected"})
         conn = self._conn()
         try:
             raw = self._body()
             if url.path == "/api/ingest":
                 payload = json.loads(raw or b"{}")
-                n = db.ingest(conn, payload.get("records", []))
+                if not isinstance(payload, dict):
+                    raise ValueError("body must be a JSON object")
+                records = payload.get("records", [])
+                if not isinstance(records, list) or any(not isinstance(r, dict) for r in records):
+                    raise ValueError("records must be a list of objects")
+                n = db.ingest(conn, records)
                 return self._json(200, {"ok": True, "written": n})
             if url.path == "/v1/traces":
                 if "json" not in (self.headers.get("Content-Type") or ""):
                     return self._json(415, {"error": "tracelite accepts OTLP/HTTP JSON only; set "
                                                      "OTEL_EXPORTER_OTLP_PROTOCOL=http/json"})
-                n = db.ingest(conn, otlp.from_otlp(json.loads(raw or b"{}")))
+                payload = json.loads(raw or b"{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("OTLP body must be a JSON object")
+                n = db.ingest(conn, otlp.from_otlp(payload))
                 return self._json(200, {"partialSuccess": {}, "written": n})
             if url.path == "/api/annotations":
                 a = json.loads(raw or b"{}")
+                if not isinstance(a, dict):
+                    raise ValueError("body must be a JSON object")
                 db.add_annotation(conn, a["trace_id"], a.get("verdict") or None, a.get("note"), a.get("labels"),
                                   a.get("source", "api"))
                 return self._json(200, {"ok": True})
@@ -642,6 +803,7 @@ def serve(host="127.0.0.1", port=7411, path=None, watch_pi: float = 0, verbose=F
     path = Path(path) if path else db.default_path()
     db.connect(path).close()  # create schema
     Handler.db_path = path
+    Handler.bind_host = host
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.verbose = verbose  # type: ignore[attr-defined]
     stop = threading.Event()

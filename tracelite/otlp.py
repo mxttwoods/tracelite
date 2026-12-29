@@ -52,7 +52,10 @@ def _ns(ms: int | None) -> str:
 
 
 def _iso(ms: int) -> str:
-    return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    try:
+        return datetime.fromtimestamp(ms / 1000, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OSError, OverflowError, ValueError, TypeError):
+        return str(ms)
 
 
 def to_otlp(conn, trace_ids: Iterable[str], content: bool = True, service: str = "pi") -> dict:
@@ -101,7 +104,12 @@ def to_otlp(conn, trace_ids: Iterable[str], content: bool = True, service: str =
                     a["langfuse.observation.completion_start_time"] = _iso(s["started_at"] + s["ttft_ms"])
                 spans_out.append({**common, "name": f"chat {s['model']}", "kind": KIND_CLIENT, "attributes": _attrs(a)})
             elif s["kind"] == "tool":
-                attrs = json.loads(s["attrs"] or "{}")
+                try:
+                    attrs = json.loads(s["attrs"] or "{}")
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    attrs = {}
+                if not isinstance(attrs, dict):
+                    attrs = {}
                 spans_out.append({**common, "name": f"execute_tool {s['name']}", "kind": KIND_INTERNAL,
                                   "attributes": _attrs({
                                       "gen_ai.operation.name": "execute_tool", "gen_ai.tool.name": s["name"],
@@ -150,6 +158,8 @@ def _ms(nanos: Any) -> int | None:
 def from_otlp(body: dict) -> Iterator[dict[str, Any]]:
     """Map OTLP spans to tracelite records. Spans without gen_ai.* attributes are kept as
     generic spans so nothing is silently dropped."""
+    if not isinstance(body, dict):
+        raise ValueError("OTLP body must be a JSON object")
     for rs in body.get("resourceSpans", []):
         resource = {a["key"]: _value(a["value"]) for a in rs.get("resource", {}).get("attributes", [])}
         service = resource.get("service.name", "otlp")
