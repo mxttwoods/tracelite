@@ -90,6 +90,18 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** reject timestamps outside datetime range, or format them without crashing.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt07_out_of_range_timestamp_must_not_crash_pages`
 
+### RT-08 — Non-JSON span `attrs` crash the trace page
+- **Severity:** high
+- **Repro:**
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/ingest -H 'Content-Type: application/json' \
+    --data '{"records":[{"type":"trace","id":"bad-attrs","started_at":1,"input":"x","status":"ok"},{"type":"span","id":"bad-attrs-l","trace_id":"bad-attrs","kind":"llm","seq":1,"attrs":"NOT JSON","started_at":1,"ended_at":2}]}'
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7411/trace/bad-attrs
+  ```
+- **Actual:** ingest 200 because a string `attrs` is stored as-is. `GET /trace/bad-attrs` returns 500 (`json.decoder.JSONDecodeError` in `waterfall`).
+- **Expected:** reject invalid attrs JSON, or skip unreadable attrs when rendering.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt08_invalid_span_attrs_must_not_crash_trace_page`
+
 ## Attacks that held up
 
 (Updated as testing continues.)

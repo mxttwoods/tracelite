@@ -145,3 +145,18 @@ class HttpRedteamTest(unittest.TestCase):
                 self.assertEqual(page_code, 200, f"{path} -> {page_code} {page[:200]}")
         finally:
             httpd.shutdown()
+
+    def test_rt08_invalid_span_attrs_must_not_crash_trace_page(self):
+        tmp, httpd = _start_server()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            code, body = _req(base, "/api/ingest", {"records": [
+                {"type": "trace", "id": "bad-attrs", "started_at": 1, "input": "x", "status": "ok"},
+                {"type": "span", "id": "bad-attrs-l", "trace_id": "bad-attrs", "kind": "llm",
+                 "seq": 1, "attrs": "NOT JSON", "started_at": 1, "ended_at": 2},
+            ]})
+            page_code, page = _req(base, "/trace/bad-attrs")
+            self.assertNotEqual(page_code, 500, page[:300])
+            self.assertIn(code, (200, 400))
+        finally:
+            httpd.shutdown()
