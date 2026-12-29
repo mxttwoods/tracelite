@@ -5,6 +5,7 @@ is the point: a failure is a confirmed bug. Do not skip these tests.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import tempfile
 import threading
@@ -104,3 +105,13 @@ class HttpRedteamTest(unittest.TestCase):
         ann = db.latest_annotation(db.connect(self.tmp, init=False), "csrf-ann")
         self.assertIsNone(ann, "cross-origin form POST saved a review")
         self.assertIn(code, (400, 403, 415))
+
+    def test_rt05_non_local_host_header_is_rejected(self):
+        port = self.httpd.server_address[1]
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/api/health", headers={"Host": "evil.example"})
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        self.assertNotEqual(resp.status, 200, body)
+        self.assertNotIn(b'"ok": true', body)

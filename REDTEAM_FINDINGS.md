@@ -56,6 +56,16 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** reject cross-origin form POSTs; do not write the annotation.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt04_cross_origin_annotate_form_is_rejected`
 
+### RT-05 — No Host header check (DNS rebinding)
+- **Severity:** high
+- **Repro:**
+  ```sh
+  curl -s -D- http://127.0.0.1:7411/api/health -H 'Host: evil.example'
+  ```
+- **Actual:** HTTP 200 `{"ok": true, "db": "<path>"}`. Any Host is accepted, so a DNS-rebinding page can become same-origin with the localhost server and read traces. `/api/health` also returns the database path.
+- **Expected:** reject Host values other than localhost / 127.0.0.1 / [::1] (with the bound port).
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt05_non_local_host_header_is_rejected`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
