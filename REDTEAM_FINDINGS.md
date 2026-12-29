@@ -1,196 +1,306 @@
-# Red-team findings: tracelite `release/v0.1.0`
+# Red-team findings: tracelite v0.1.0
 
-Target branch: `release/v0.1.0` at `87b57543804b89a2d4c98b746356dce68d69cd78`  
-Red-team branch: `release/v0.1.0-redteam`  
-Job stopped early on owner instruction. Only bugs reproduced by actually running them are listed as confirmed. Anything not finished is marked UNCONFIRMED.
+Branch: `release/v0.1.0-redteam`  
+Base: `release/v0.1.0`  
+These tests assert expected behavior and currently fail. Bugs are not fixed on this branch.
 
-Fake secrets used in repros: `FAKE_TEST_PW_abc123`, `sk-proj-FAKE_TEST_KEY_abcd1234efgh5678`.
+## Findings
 
----
-
-## Confirmed findings
-
-### RT-01 — Cross-origin POST / CSRF on state-changing endpoints
-
+### RT-01 — JSON-quoted passwords and API keys skip redaction
 - **Severity:** high
-- **Test:** `test_redteam.CsrfTest.test_cross_origin_annotate_is_rejected`, `test_redteam.CsrfTest.test_cross_origin_ingest_is_rejected`, `test_redteam.CsrfTest.test_cross_origin_annotations_api_is_rejected`
 - **Repro:**
-  1. Start the server on localhost.
-  2. `POST /api/ingest` with a trace `csrf-t`.
-  3. `POST /annotate/csrf-t` with `Origin: http://evil.example`, `Referer: http://evil.example/`, body `verdict=fail&note=csrf-from-evil&labels=pwned`.
-  4. `POST /api/ingest` with `Origin: http://evil.example` and a new trace.
-  5. `POST /api/annotations` with `Origin: http://evil.example`.
-  6. Also observed: `POST /api/ingest` with `Content-Type: text/plain` and a JSON body succeeds.
-- **Actual:** All three writes succeed (HTTP 200). Annotation stored `note=csrf-from-evil`, `labels=["pwned"]`. Ingest stored `from-evil`. No Origin/Referer/CSRF check exists in `server.py`.
-- **Expected:** Cross-origin state-changing requests are rejected and do not write.
+  ```sh
+  python3 -c 'from tracelite.redact import redact_secrets; print(redact_secrets("{\"password\":\"FAKE_TEST_PW_abc123\"}")); print(redact_secrets("{\"api_key\": \"abcd1234efgh5678\"}"))'
+  ```
+- **Actual:** both strings are returned unchanged. The assignment regex requires `key[:=]value` and does not allow a closing quote on the key, so `"password":"..."` and `"api_key": "..."` never match. Ingest stores the secret; `/trace/<id>.md` returns it.
+- **Expected:** quoted JSON keys named password / api_key / token / secret are redacted the same way as `password=...`.
+- **Test:** `tests.test_redteam.RedactionRedteamTest.test_rt01_json_quoted_password_and_api_key_are_redacted`
 
-### RT-02 — Host header ignored; DNS-rebinding read of traces
-
+### RT-02 — Truncate-before-redact leaves partial API keys
 - **Severity:** high
-- **Test:** `test_redteam.HostHeaderTest.test_foreign_host_header_cannot_read_traces`
 - **Repro:**
-  1. Ingest trace `secret-run` with input `TOPSECRETPROMPT`.
-  2. `GET /api/health` with `Host: evil.example`.
-  3. `GET /trace/secret-run` with `Host: attacker.test`.
-- **Actual:** Both return HTTP 200. The trace page body contains `TOPSECRETPROMPT`. A browser DNS-rebinding page could read local traces. Browser-based rebinding itself was not exercised; Host-header acceptance was.
-- **Expected:** Requests whose Host is not the bound localhost name/address are rejected.
+  ```sh
+  python3 - <<'PY'
+  from tracelite.redact import Policy
+  secret = "sk-" + "B"*30
+  text = "x"*54 + " " + secret + " " + "y"*90
+  print(Policy("redacted", 100).apply(text, "input"))
+  PY
+  ```
+- **Actual:** stored value contains `sk-BBBBBBBBBBBB` (the head slice of the key). Full-string redaction would have replaced the whole key; truncation splits it so the remaining prefix no longer matches `\bsk-...{20,}`. A key sitting at the end of a long field can also leave only the trailing body of the key in the kept tail.
+- **Expected:** redact first, then truncate; or redact across the kept head and tail so no `sk-` / key fragment is stored.
+- **Test:** `tests.test_redteam.RedactionRedteamTest.test_rt02_truncation_must_not_leave_partial_api_keys`
 
-### RT-03 — Truncation before redaction leaks secrets in the kept tail
-
+### RT-03 — Cross-origin `text/plain` POST writes traces (CSRF)
 - **Severity:** high
-- **Test:** `test_redteam.TruncationRedactionTest.test_password_split_across_truncation_tail_is_redacted`, `test_redteam.TruncationRedactionTest.test_openai_key_split_across_truncation_tail_is_redacted`
-- **Repro:**
-  1. `Policy("redacted", 100).apply(("D"*4000) + 'password = "FAKE_TEST_PW_abc123"', "input")`.
-  2. Default limit 8000: place `password = "FAKE_TEST_PW_abc123"` so the kept tail starts after the word `password`.
-  3. Default limit 8000: place `sk-proj-FAKE_TEST_KEY_abcd1234efgh5678` so the kept tail starts after `sk-`.
-- **Actual:** Stored text contains `FAKE_TEST_PW_abc123` (for example `ssword = "FAKE_TEST_PW_abc123"`). The OpenAI key remainder `proj-FAKE_TEST_KEY_abcd1234efgh5678` remains. `Policy.apply` truncates first, then redacts the fragments.
-- **Expected:** Secret values that survive truncation are still redacted, including fragments of keys/passwords.
+- **Repro:** start `tracelite serve`, then
+  ```sh
+  curl -s -D- -X POST http://127.0.0.1:7411/api/ingest \
+    -H 'Origin: http://evil.example' -H 'Content-Type: text/plain' \
+    --data '{"records":[{"type":"trace","id":"csrf-ingest","started_at":1,"input":"from-evil","status":"ok"}]}'
+  ```
+- **Actual:** HTTP 200 `{"ok": true, "written": 1}` and the trace is stored. `/api/ingest` never checks Content-Type, Origin, or Host. A browser treats `Content-Type: text/plain` as a simple request, so a page on another origin can POST JSON to localhost without a CORS preflight.
+- **Expected:** reject non-JSON content types and/or cross-origin POSTs (403/415); do not write the record.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt03_cross_origin_text_plain_ingest_is_rejected`
 
-### RT-04 — Secrets in cwd, session fields, span attrs, and annotation notes skip redaction
-
+### RT-04 — Cross-origin review form POST is accepted (CSRF)
 - **Severity:** high
-- **Test:** `test_redteam.UnredactedFieldsTest.test_cwd_secrets_are_redacted_and_absent_from_markdown_and_otlp`, `test_redteam.UnredactedFieldsTest.test_span_attrs_secrets_are_redacted`, `test_redteam.UnredactedFieldsTest.test_session_fields_secrets_are_redacted`, `test_redteam.UnredactedFieldsTest.test_annotation_notes_secrets_are_redacted_in_markdown`
+- **Repro:** ingest a trace `csrf-ann`, then
+  ```sh
+  curl -s -D- -X POST http://127.0.0.1:7411/annotate/csrf-ann \
+    -H 'Origin: http://evil.example' \
+    -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'verdict=fail&note=csrf-note'
+  ```
+- **Actual:** HTTP 303 to `/trace/csrf-ann?saved=1` and the annotation is stored. The UI form has no CSRF token and the handler ignores Origin.
+- **Expected:** reject cross-origin form POSTs; do not write the annotation.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt04_cross_origin_annotate_form_is_rejected`
+
+### RT-05 — No Host header check (DNS rebinding)
+- **Severity:** high
 - **Repro:**
-  1. Ingest a trace with `cwd=postgres://user:FAKE_TEST_PW_abc123@db/x`.
-  2. Ingest a span with `attrs={"token": "FAKE_TEST_PW_abc123"}`.
-  3. Ingest a session with `name=password=FAKE_TEST_PW_abc123` and `cwd=/tmp/sk-proj-FAKE_TEST_KEY_abcd1234efgh5678`.
-  4. `add_annotation` with a note containing those fake secrets; render `review.transcript` and `otlp.to_otlp`.
-- **Actual:** All of those values are stored unchanged. Markdown contains `- cwd: postgres://user:FAKE_TEST_PW_abc123@db/x` and the annotation note with both secrets. OTLP JSON contains `FAKE_TEST_PW_abc123` from cwd. Trace `input`/`output` redaction still works.
-- **Expected:** Default `redacted` capture removes secrets from stored fields that are later shown or exported.
+  ```sh
+  curl -s -D- http://127.0.0.1:7411/api/health -H 'Host: evil.example'
+  ```
+- **Actual:** HTTP 200 `{"ok": true, "db": "<path>"}`. Any Host is accepted, so a DNS-rebinding page can become same-origin with the localhost server and read traces. `/api/health` also returns the database path.
+- **Expected:** reject Host values other than localhost / 127.0.0.1 / [::1] (with the bound port).
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt05_non_local_host_header_is_rejected`
 
-### RT-05 — `\b` word-boundary lets glued API keys skip redaction
-
-- **Severity:** medium
-- **Test:** `test_redteam.RedactionBypassTest.test_openai_key_glued_to_word_char_is_redacted`
-- **Repro:** `redact.redact_secrets("A" + "sk-proj-FAKE_TEST_KEY_abcd1234efgh5678")`. Also observed with AWS, GitHub, JWT, and Anthropic patterns glued to a leading letter.
-- **Actual:** Output is unchanged: `Ask-proj-FAKE_TEST_KEY_abcd1234efgh5678`.
-- **Expected:** The key is redacted even when preceded by a word character.
-
-### RT-06 — Encoded or obfuscated secrets bypass pattern redaction
-
-- **Severity:** medium
-- **Test:** `test_redteam.RedactionBypassTest.test_url_encoded_password_assignment_is_redacted`, `test_redteam.RedactionBypassTest.test_null_byte_inside_openai_key_is_redacted`, `test_redteam.RedactionBypassTest.test_zero_width_space_inside_openai_key_is_redacted`, `test_redteam.RedactionBypassTest.test_literal_unicode_escape_openai_key_is_redacted`, `test_redteam.RedactionBypassTest.test_base64_encoded_password_assignment_is_not_stored_recoverable`
+### RT-06 — String `started_at` is stored and bricks the Overview
+- **Severity:** high
 - **Repro:**
-  1. URL-encoded `password%20%3D%20%22FAKE_TEST_PW_abc123%22`.
-  2. `sk-proj-FAKE_TEST\x00KEY_abcd1234efgh5678`.
-  3. `sk-\u200bproj-FAKE_TEST_KEY_abcd1234efgh5678`.
-  4. Literal `\u0073k-proj-FAKE_TEST_KEY_abcd1234efgh5678` (JSON-decoded `\u0073k-...` *was* redacted).
-  5. Base64 of `password = "FAKE_TEST_PW_abc123"` ingested as trace input.
-- **Actual:** Each form is stored/returned with the secret recoverable. Base64 blob is stored unchanged and decodes to the password assignment.
-- **Expected:** Default redaction catches these recoverable encodings, or the capture policy documents and strips them.
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/ingest -H 'Content-Type: application/json' \
+    --data '{"records":[{"type":"trace","id":"bad-ts","started_at":"not-a-number","input":"x","status":"ok"}]}'
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7411/
+  ```
+- **Actual:** ingest returns 200. `GET /` and `GET /traces` return 500 (`TypeError: unsupported operand type(s) for /: 'str' and 'int'` in `fmt_ts`). One bad record takes down the UI until the row is removed.
+- **Expected:** reject non-integer timestamps with 400, or render the page without crashing.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt06_string_started_at_must_not_crash_overview`
 
-### RT-07 — Malformed ingest JSON shapes return 500
+### RT-07 — Out-of-range timestamps brick Overview, trace page, and Markdown
+- **Severity:** high
+- **Repro:**
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/ingest -H 'Content-Type: application/json' \
+    --data '{"records":[{"type":"trace","id":"huge-ts","started_at":254402300800000,"ended_at":254402300800000,"input":"x","status":"ok"}]}'
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7411/
+  ```
+- **Actual:** ingest 200. `GET /`, `GET /trace/huge-ts`, and `GET /trace/huge-ts.md` return 500 (`ValueError: year 10031 is out of range`). `started_at=2**63-1` does the same.
+- **Expected:** reject timestamps outside datetime range, or format them without crashing.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt07_out_of_range_timestamp_must_not_crash_pages`
 
-- **Severity:** medium
-- **Test:** `test_redteam.MalformedIngestTest.test_non_object_ingest_payload_returns_400`, `test_redteam.MalformedIngestTest.test_deeply_nested_json_array_returns_400_not_500`
-- **Repro:** `POST /api/ingest` with bodies `null`, `[]`, `"hi"`, `{"records": null}`, `{"records": "abc"}`, `{"records": [1,2]}`, and `{"records":` + 200 nested `[` / `]`.
-- **Actual:** HTTP 500 `{"error": "internal error"}`. Server stderr shows `AttributeError` / `TypeError`. Invalid JSON `not json` correctly returns 400.
-- **Expected:** HTTP 400, no 500.
+### RT-08 — Non-JSON span `attrs` crash the trace page
+- **Severity:** high
+- **Repro:**
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/ingest -H 'Content-Type: application/json' \
+    --data '{"records":[{"type":"trace","id":"bad-attrs","started_at":1,"input":"x","status":"ok"},{"type":"span","id":"bad-attrs-l","trace_id":"bad-attrs","kind":"llm","seq":1,"attrs":"NOT JSON","started_at":1,"ended_at":2}]}'
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7411/trace/bad-attrs
+  ```
+- **Actual:** ingest 200 because a string `attrs` is stored as-is. `GET /trace/bad-attrs` returns 500 (`json.decoder.JSONDecodeError` in `waterfall`).
+- **Expected:** reject invalid attrs JSON, or skip unreadable attrs when rendering.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt08_invalid_span_attrs_must_not_crash_trace_page`
 
-### RT-08 — Invalid query params return 500 and an HTML traceback
-
-- **Severity:** medium
-- **Test:** `test_redteam.QueryParamAndTracebackTest.test_invalid_days_returns_400_without_traceback`, `test_redteam.QueryParamAndTracebackTest.test_invalid_offset_returns_400_without_traceback`
-- **Repro:** `GET /?days=abc`, `GET /traces?offset=abc`, `GET /insights?days=foo`, `GET /api/insights?days=nope`.
-- **Actual:** HTTP 500. HTML body includes `Traceback` and `ValueError`. Verbose server log also prints the traceback.
-- **Expected:** HTTP 400 and no traceback in the response.
-
-### RT-09 — Invalid span `attrs` JSON crashes the trace HTML page
-
-- **Severity:** medium
-- **Test:** `test_redteam.AttrsCrashTest.test_invalid_span_attrs_do_not_crash_trace_page`
-- **Repro:** Ingest a span with `attrs="NOT JSON"`, then `GET /trace/at` and `GET /trace/at.md`.
-- **Actual:** HTML page returns 500 with a traceback (`JSONDecodeError`). Markdown transcript returned 200.
-- **Expected:** Trace page renders without 500.
+### RT-09 — Wrong-typed ingest payloads return 500 instead of 400
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7411/api/ingest \
+    -H 'Content-Type: application/json' --data '[1,2,3]'
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7411/api/ingest \
+    -H 'Content-Type: application/json' --data '{"records":"nope"}'
+  ```
+- **Actual:** HTTP 500 `{"error": "internal error"}` for a JSON list body, `records` as a string/object/null, a non-object record, or `[null]`. Malformed JSON correctly returns 400; type errors are uncaught (`AttributeError` / `TypeError`).
+- **Expected:** 400 with an error message; server stays up.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt09_wrong_typed_ingest_payloads_return_400`
 
 ### RT-10 — `Content-Length: -1` hangs the request handler
+- **Severity:** med
+- **Repro:** open a TCP connection to the server and send
+  ```
+  POST /api/ingest HTTP/1.1
+  Host: 127.0.0.1
+  Content-Type: application/json
+  Content-Length: -1
 
-- **Severity:** medium
-- **Test:** `test_redteam.ContentLengthHangTest.test_content_length_minus_one_does_not_hang`
-- **Repro:** Raw TCP `POST /api/ingest` with `Content-Length: -1` and body `{}`, leave the socket open, wait 1.5s.
-- **Actual:** Client `TimeoutError`; no HTTP response. (`Content-Length: -5` returned 400; lengths over 64MB returned 400.)
-- **Expected:** Immediate 400, no hang.
+  ```
+  Leave the socket open.
+- **Actual:** no response for at least 1.5s. `_body()` does `int("-1")` then `rfile.read(-1)`, which reads until EOF. A client that never closes the write side ties up a handler thread. Closing the write side makes the read finish and the ingest succeed.
+- **Expected:** reject negative Content-Length with 400 immediately.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt10_negative_content_length_does_not_hang`
 
-### RT-11 — Out-of-order close-then-open reverts a finished run to `running`
+### RT-11 — Annotation `labels` sent as a string are stored as characters
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/annotations -H 'Content-Type: application/json' \
+    --data '{"trace_id":"T1","verdict":"fail","labels":"wrong-file"}'
+  ```
+- **Actual:** HTTP 200. Stored labels are `["-", "e", "f", "g", "i", "l", "n", "o", "r", "w"]` because `add_annotation` iterates the string.
+- **Expected:** accept a single string as one label, or reject non-list labels with 400.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt11_annotation_labels_string_is_not_split_into_characters`
 
-- **Severity:** medium
-- **Test:** `test_redteam.OutOfOrderIngestTest.test_late_open_record_does_not_revert_closed_status`
-- **Repro:** Ingest `{"type":"trace","id":"oo","ended_at":9,"status":"ok","output":"done"}`, then `{"type":"trace","id":"oo","input":"prompt","started_at":1,"status":"running"}`.
-- **Actual:** Row ends as `status=running`, `input=prompt`, `output=done`. Spans arriving before their trace were stored; that part held.
-- **Expected:** A later-arriving open record fills missing fields without reverting a completed status.
+### RT-12 — Non-integer `days`/`offset` return 500 and leak a traceback
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:7411/?days=abc'
+  curl -s 'http://127.0.0.1:7411/traces?offset=abc' | head
+  ```
+- **Actual:** HTTP 500 HTML page whose body includes the full Python traceback (`ValueError: invalid literal for int()`), including filesystem paths.
+- **Expected:** 400, or ignore the bad param and use the default; never render a traceback to the client.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt12_non_integer_query_params_do_not_500_or_leak_traceback`
 
-### RT-12 — Oversized integers return 500
+### RT-13 — Restart against an older/partial schema DB fails
+- **Severity:** med
+- **Repro:**
+  ```sh
+  python3 - <<'PY'
+  import sqlite3, tempfile
+  from pathlib import Path
+  from tracelite import db
+  p = Path(tempfile.mkdtemp()) / "old.db"
+  c = sqlite3.connect(p)
+  c.execute("CREATE TABLE traces (id TEXT PRIMARY KEY, input TEXT)")
+  c.execute("INSERT INTO traces VALUES ('old','legacy')")
+  c.commit(); c.close()
+  db.connect(p)
+  PY
+  ```
+- **Actual:** `sqlite3.OperationalError: no such column: session_id`. `CREATE TABLE IF NOT EXISTS` leaves the old `traces` table in place, then `CREATE VIEW trace_stats` references columns that do not exist. `tracelite serve` cannot start on that file.
+- **Expected:** migrate missing columns, or refuse with a clear error that names the schema mismatch. Existing rows should remain readable after upgrade.
+- **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt13_connect_opens_older_partial_schema`
 
+### RT-14 — Chunked POST /api/ingest returns 200 and writes nothing
+- **Severity:** med
+- **Repro:** send `POST /api/ingest` with `Transfer-Encoding: chunked` and a JSON body (no Content-Length).
+- **Actual:** HTTP 200 `{"ok": true, "written": 0}`. The stdlib handler does not decode chunked bodies; `_body()` reads Content-Length 0 and `json.loads(b"{}")` succeeds on the empty read. The client thinks ingest worked.
+- **Expected:** decode chunked bodies, or reject Transfer-Encoding: chunked with 411/400.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt14_chunked_ingest_is_accepted_or_rejected_cleanly`
+
+### RT-15 — Stripe `sk_live_` and npm tokens are not redacted
+- **Severity:** med
+- **Repro:**
+  ```sh
+  python3 -c 'from tracelite.redact import redact_secrets; s="sk_"+"live_"+"ab"*13; n="npm_"+"ab"*16; print(redact_secrets(s)); print(redact_secrets(n))'
+  ```
+- **Actual:** both values are returned unchanged. The OpenAI pattern requires `sk-` (hyphen), so `sk_live_` / `sk_test_` miss. There is no npm token pattern. README says redacted mode replaces "API keys, tokens".
+- **Expected:** Stripe secret keys and npm tokens are replaced with a `[REDACTED:…]` marker.
+- **Test:** `tests.test_redteam.RedactionRedteamTest.test_rt15_stripe_and_npm_tokens_are_redacted`
+
+### RT-16 — `tracelite show` unknown id raises KeyError
 - **Severity:** low
-- **Test:** `test_redteam.OverflowInputTest.test_huge_started_at_returns_400_not_500`, `test_redteam.OverflowInputTest.test_huge_days_query_returns_400_not_500`
-- **Repro:** `POST /api/ingest` with `started_at: 10**20`. `GET /?days=999999999999999999999`.
-- **Actual:** Both return HTTP 500. Stderr shows `OverflowError: Python int too large to convert to SQLite INTEGER`.
+- **Repro:**
+  ```sh
+  python3 -m tracelite --db /tmp/empty.db show does-not-exist
+  ```
+- **Actual:** uncaught `KeyError: 'does-not-exist'` and a traceback. Exit is not a clean CLI error.
+- **Expected:** print `not found` (or similar) to stderr and return a non-zero status.
+- **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt16_show_unknown_id_exits_cleanly`
+
+### RT-17 — `export-otlp --header` without `=` crashes
+- **Severity:** low
+- **Repro:**
+  ```sh
+  python3 -m tracelite export-otlp --out /tmp/out.json --header nocolon
+  ```
+- **Actual:** `ValueError: dictionary update sequence element #0 has length 1; 2 is required` from `dict(h.split("=", 1) for h in args.header)`.
+- **Expected:** print a usage error and return 2.
+- **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt17_export_header_without_equals_exits_cleanly`
+
+### RT-18 — OTLP `/v1/traces` non-object JSON returns 500
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7411/v1/traces \
+    -H 'Content-Type: application/json' --data '[1,2,3]'
+  ```
+- **Actual:** HTTP 500 `{"error": "internal error"}` (`AttributeError: 'list' object has no attribute 'get'` in `from_otlp`). A string `resourceSpans` also 500s.
+- **Expected:** 400 for a body that is not an OTLP ExportTraceServiceRequest object.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt18_otlp_non_object_body_returns_400`
+
+## Attacks that held up
+
+(Updated as testing continues.)
+
+---
+
+## Additional findings from a stopped second pass
+
+The owner stopped this pass early. Items below were reproduced by running them in that pass. Overlapping bugs already listed as RT-01..RT-18 above are not repeated. Unfinished items are marked UNCONFIRMED.
+
+### ADD-01 — Cross-origin JSON POST to `/api/ingest` and `/api/annotations` writes data
+- **Severity:** high
+- **Repro:** `POST /api/ingest` and `POST /api/annotations` with `Content-Type: application/json` and `Origin: http://evil.example`.
+- **Actual:** both return 200 and write. RT-03/RT-04 cover `text/plain` ingest and the HTML annotate form; this is the JSON API path.
+- **Expected:** reject cross-origin writes.
+- **Test:** `test_redteam_additional.AdditionalHttpTest.test_cross_origin_json_ingest_is_rejected`, `test_redteam_additional.AdditionalHttpTest.test_cross_origin_annotations_api_is_rejected`
+
+### ADD-02 — Secrets in cwd, session fields, span attrs, and annotation notes skip redaction
+- **Severity:** high
+- **Repro:** ingest `cwd=postgres://user:FAKE_TEST_PW_abc123@db/x`, span `attrs={"token":"FAKE_TEST_PW_abc123"}`, session name/cwd containing fake secrets, and an annotation note with those secrets; then render Markdown and OTLP.
+- **Actual:** values stored unchanged. Markdown cwd line and review note contain `FAKE_TEST_PW_abc123`. OTLP JSON contains the cwd password.
+- **Expected:** default redacted capture removes secrets from stored/exported fields.
+- **Test:** `test_redteam_additional.AdditionalRedactionTest.test_cwd_secrets_are_redacted_and_absent_from_markdown_and_otlp`, `test_redteam_additional.AdditionalRedactionTest.test_span_attrs_secrets_are_redacted`, `test_redteam_additional.AdditionalRedactionTest.test_session_fields_secrets_are_redacted`, `test_redteam_additional.AdditionalRedactionTest.test_annotation_notes_secrets_are_redacted_in_markdown`
+
+### ADD-03 — Truncation tail can keep a full password value
+- **Severity:** high
+- **Repro:** `Policy("redacted", 100).apply(("D"*4000) + 'password = "FAKE_TEST_PW_abc123"', "input")`.
+- **Actual:** stored tail contains `ssword = "FAKE_TEST_PW_abc123"`. RT-02 covers partial API keys; this is the password-assignment tail case.
+- **Expected:** the password value is redacted after truncation.
+- **Test:** `test_redteam_additional.AdditionalRedactionTest.test_password_value_surviving_in_truncation_tail_is_redacted`
+
+### ADD-04 — API keys glued to a word character skip `\b` redaction
+- **Severity:** medium
+- **Repro:** `redact_secrets("A" + "sk-proj-FAKE_TEST_KEY_abcd1234efgh5678")`.
+- **Actual:** unchanged `Ask-proj-FAKE_TEST_KEY_abcd1234efgh5678`. Same glue miss observed for AWS, GitHub, JWT, and Anthropic patterns.
+- **Expected:** key is redacted.
+- **Test:** `test_redteam_additional.AdditionalRedactionTest.test_openai_key_glued_to_word_char_is_redacted`
+
+### ADD-05 — Encoded or obfuscated secrets bypass pattern redaction
+- **Severity:** medium
+- **Repro:** URL-encoded password assignment; OpenAI key with an embedded NUL; zero-width space after `sk-`; literal `\u0073k-...`; base64 of a password assignment ingested as trace input. JSON-decoded `\u0073k-...` was redacted.
+- **Actual:** each listed form remains recoverable.
+- **Expected:** default redaction catches recoverable encodings.
+- **Test:** `test_redteam_additional.AdditionalRedactionTest.test_url_encoded_password_assignment_is_redacted`, `test_redteam_additional.AdditionalRedactionTest.test_null_byte_inside_openai_key_is_redacted`, `test_redteam_additional.AdditionalRedactionTest.test_zero_width_space_inside_openai_key_is_redacted`, `test_redteam_additional.AdditionalRedactionTest.test_literal_unicode_escape_openai_key_is_redacted`, `test_redteam_additional.AdditionalRedactionTest.test_base64_encoded_password_assignment_is_not_stored_recoverable`
+
+### ADD-06 — Out-of-order close-then-open reverts status to `running`
+- **Severity:** medium
+- **Repro:** ingest a close record (`status=ok`) then a later open record (`status=running`) for the same id.
+- **Actual:** stored status becomes `running`.
+- **Expected:** completed status is not reverted by a late open record.
+- **Test:** `test_redteam_additional.AdditionalIngestAndCliTest.test_late_open_record_does_not_revert_closed_status`
+
+### ADD-07 — Oversized integers return 500
+- **Severity:** low
+- **Repro:** ingest `started_at: 10**20`; `GET /?days=999999999999999999999`.
+- **Actual:** HTTP 500, `OverflowError` converting to SQLite INTEGER.
 - **Expected:** HTTP 400.
+- **Test:** `test_redteam_additional.AdditionalHttpTest.test_huge_started_at_returns_400_not_500`, `test_redteam_additional.AdditionalHttpTest.test_huge_days_query_returns_400_not_500`
 
-### RT-13 — CLI `show` of a missing trace prints a traceback
-
+### ADD-08 — Corrupt database crashes CLI with a traceback
 - **Severity:** low
-- **Test:** `test_redteam.CliRobustnessTest.test_show_missing_trace_exits_cleanly_without_traceback`
-- **Repro:** `TRACELITE_DB=<tmp>/a.db python3 -m tracelite show does-not-exist`
-- **Actual:** Exit 1 and a `KeyError: 'does-not-exist'` traceback.
-- **Expected:** Non-zero exit with a short error, no traceback.
+- **Repro:** point `TRACELITE_DB` at a non-SQLite file and run `insights` / `serve`.
+- **Actual:** exit 1, `sqlite3.DatabaseError: file is not a database` traceback.
+- **Expected:** clean error, no traceback.
+- **Test:** `test_redteam_additional.AdditionalIngestAndCliTest.test_corrupt_database_exits_cleanly_without_traceback`
 
-### RT-14 — `export-otlp --header` without `=` prints a traceback
+### UNCONFIRMED from the stopped pass
+- CLI double-`serve` restart against an existing DB: dedicated probe output was not captured. Library restart is covered by existing `StartupTest.test_restart_with_existing_database_preserves_data`.
+- Read-only DB file / read-only directory behavior was observed (reads worked on a read-only file; writes and read-only directories failed) but not classified with a failing test.
+- Browser CSRF and browser DNS rebinding were not run; only HTTP `Origin`/`Host` checks were.
+- `pwd=`, lowercase AWS keys, passwords with spaces, and private-key BEGIN without END were seen as redaction misses in a probe; no tests added before stop.
+- `import-pi --dir` missing path returned exit 0; not classified.
+- Real-browser XSS, 64MB bodies, `watch-pi`, and markdown fence breakout were not finished.
 
-- **Severity:** low
-- **Test:** `test_redteam.CliRobustnessTest.test_export_otlp_header_without_equals_exits_cleanly`
-- **Repro:** `python3 -m tracelite export-otlp --out /tmp/o.json --header NOEQUALS`
-- **Actual:** Exit 1 and `ValueError: dictionary update sequence element #0 has length 1; 2 is required`.
-- **Expected:** Clean usage error, no traceback.
-
-### RT-15 — Corrupt database crashes CLI/server with a traceback
-
-- **Severity:** low
-- **Test:** `test_redteam.CliRobustnessTest.test_corrupt_database_exits_cleanly_without_traceback`
-- **Repro:** Write a non-SQLite file to `TRACELITE_DB`, run `python3 -m tracelite insights` and `python3 -m tracelite serve`.
-- **Actual:** Both exit 1 with `sqlite3.DatabaseError: file is not a database` traceback. Serve never starts.
-- **Expected:** Clean error that the database is unreadable, no traceback.
-
----
-
-## UNCONFIRMED
-
-These were in the attack plan but were not fully reproduced before the stop order. They are not claimed as bugs.
-
-- **UNCONFIRMED: CLI `serve` restart against an existing DB.** Library restart is covered by the existing passing test `StartupTest.test_restart_with_existing_database_preserves_data`. A dedicated CLI double-`serve` probe was written, but its output was not captured in the run that later crashed, so that CLI path is unconfirmed.
-- **UNCONFIRMED: read-only DB/directory as a product bug.** Observed: read-only DB *file* still served reads; ingest returned 500. Read-only *directory* made `insights`/`serve` exit with `OperationalError` / `unable to open database file`. Whether that is a bug versus expected failure was not decided with a failing test.
-- **UNCONFIRMED: browser CSRF and browser DNS rebinding.** HTTP requests with foreign `Origin`/`Host` were reproduced; a real browser was not used.
-- **UNCONFIRMED: `pwd=` assignments, AWS keys lowercased, passwords with spaces, private-key BEGIN without END.** Observed as redaction misses in a probe, but no failing tests were added before stop.
-- **UNCONFIRMED: `import-pi --dir` pointing at a missing path returns success with 0 imports.** Observed exit 0; not classified with a test.
-- **UNCONFIRMED: `--db` after the subcommand is rejected by argparse.** Observed usage error; may be intended CLI layout.
-
----
-
-## Attacks that held up (no bug found)
-
-- Default bind is `127.0.0.1` (CLI `serve --port 17411` listened on `127.0.0.1:17411` only).
-- Stored XSS in trace fields, search reflection, annotation notes, and taxonomy labels: payloads were HTML-escaped.
-- Path traversal on `/trace/...`, encoded dots/slashes, and `/../../etc/passwd`: 404, no file contents.
-- SQL injection via search/filter params: queries stayed parameterized. No FTS/`MATCH` surface exists. `%` in `q` is a LIKE wildcard, not injection.
-- Invalid JSON body returns 400.
-- 1MB trace input is accepted and truncated.
-- Duplicate ids upsert; spans can arrive before their trace.
-- JSON `\u0073k-...` decoded on ingest is redacted.
-- Plain OpenAI/AWS/GitHub/Slack/JWT/Bearer/URL-credential/private-key patterns with normal separators are redacted.
-- Verbose server logs did not contain the fake ingest secrets; a JSON 400 error body did not echo the fake key.
-- Existing DB restart at the library/unittest level preserves data.
-- Python 3.9.25: existing 27 tests passed; imports, `serve`, ingest, and redaction worked.
-- Fresh venv `pip install` of the tree, then README-style `import-pi` / `serve` / ingest / markdown: worked.
-- Existing suite: 27 tests OK on Python 3.12.3 and 3.9.25.
-
----
-
-## Not completed before stop
-
-- No further attacks after the stop order.
-- Real-browser CSRF/XSS/DNS-rebinding.
-- 64MB-class ingest bodies.
-- Exhaustive OTLP malformed payloads beyond a few shapes (`[]` → 500 was observed; not given its own finding/test before stop).
-- `watch-pi`, negative ports, and remaining CLI oddities.
-- Markdown fence breakout (` ``` ` inside tool output) was printed but not classified with a test.
-- README path that uses only `python3 -m tracelite` without pip was only version-checked after the venv install, not a full second clean clone.
+### Held up in the stopped pass
+- Default bind `127.0.0.1`.
+- HTML escaping of stored/reflected XSS payloads, including annotation notes and labels.
+- Path traversal attempts returned 404.
+- Parameterized SQL; no FTS/`MATCH` surface.
+- Invalid JSON returns 400; 1MB input accepted and truncated.
+- Verbose logs and JSON 400 bodies did not echo the fake ingest secrets.
+- Python 3.9.25 ran the existing 27 tests and a serve/ingest/redact smoke check.
+- Fresh venv `pip install` plus import-pi/serve/ingest/markdown worked.
+- Existing suite: 27 tests OK on 3.12.3 and 3.9.25.
