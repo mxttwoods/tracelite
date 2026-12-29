@@ -129,3 +129,19 @@ class HttpRedteamTest(unittest.TestCase):
             self.assertIn(code, (200, 400))
         finally:
             httpd.shutdown()
+
+    def test_rt07_out_of_range_timestamp_must_not_crash_pages(self):
+        tmp, httpd = _start_server()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            huge = 254402300800000  # year 10031 in ms; SQLite INTEGER accepts it
+            code, body = _req(base, "/api/ingest", {"records": [
+                {"type": "trace", "id": "huge-ts", "started_at": huge, "ended_at": huge,
+                 "input": "x", "status": "ok"}
+            ]})
+            self.assertEqual(code, 200, body)
+            for path in ("/", "/trace/huge-ts", "/trace/huge-ts.md"):
+                page_code, page = _req(base, path)
+                self.assertEqual(page_code, 200, f"{path} -> {page_code} {page[:200]}")
+        finally:
+            httpd.shutdown()

@@ -78,6 +78,18 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** reject non-integer timestamps with 400, or render the page without crashing.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt06_string_started_at_must_not_crash_overview`
 
+### RT-07 — Out-of-range timestamps brick Overview, trace page, and Markdown
+- **Severity:** high
+- **Repro:**
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/ingest -H 'Content-Type: application/json' \
+    --data '{"records":[{"type":"trace","id":"huge-ts","started_at":254402300800000,"ended_at":254402300800000,"input":"x","status":"ok"}]}'
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7411/
+  ```
+- **Actual:** ingest 200. `GET /`, `GET /trace/huge-ts`, and `GET /trace/huge-ts.md` return 500 (`ValueError: year 10031 is out of range`). `started_at=2**63-1` does the same.
+- **Expected:** reject timestamps outside datetime range, or format them without crashing.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt07_out_of_range_timestamp_must_not_crash_pages`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
