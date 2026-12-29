@@ -119,9 +119,11 @@ expose it. What's stored is set by `TRACELITE_CAPTURE` on the server:
 | `metadata` | timings, tokens, cost, model, tool names and statuses, and redacted error messages. No prompts, outputs or tool I/O. |
 | `full` | everything, unredacted |
 
-Each text field is cut to `TRACELITE_MAX_CHARS` (default 8000), keeping the start and end. The
-database is `~/.tracelite/traces.db` (`TRACELITE_DB` or `--db` to change it). Redaction is pattern
-based and will miss things; treat the database like your shell history.
+Redaction runs before each text field is cut to `TRACELITE_MAX_CHARS` (default 8000), keeping
+the start and end, so a secret that straddles the cut is not stored as a fragment. Review notes
+and labels go through the same capture policy. The database is `~/.tracelite/traces.db`
+(`TRACELITE_DB` or `--db` to change it). Redaction is pattern based and will miss things; treat
+the database like your shell history.
 
 ## Commands
 

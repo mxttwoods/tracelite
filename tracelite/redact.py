@@ -78,8 +78,10 @@ class Policy:
         if self.mode == "metadata":
             if field != "error":
                 return None
-            return redact_secrets(truncate(value, 300))
-        # Truncate before redacting: the cut text is never stored, and scanning only what
-        # is kept makes huge tool outputs cheap.
-        value = truncate(value, self.max_chars)
-        return redact_secrets(value) if self.mode == "redacted" else value
+            # Redact first so a secret that straddles the cut cannot leave a fragment.
+            return truncate(redact_secrets(value), 300)
+        # Redact before truncating for the same reason: truncation must not split a secret
+        # into an unredacted prefix or suffix that then gets stored.
+        if self.mode == "redacted":
+            value = redact_secrets(value)
+        return truncate(value, self.max_chars)

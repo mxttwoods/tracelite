@@ -1,6 +1,7 @@
 """HTTP server: ingest endpoints plus a server-rendered UI. Standard library only.
 
 Binds to 127.0.0.1 by default. There is no authentication, so don't expose it.
+State-changing requests from another origin are rejected.
 """
 from __future__ import annotations
 
@@ -515,9 +516,95 @@ def taxonomy_page(conn, qs):
 
 # --- handler ----------------------------------------------------------------------------
 
+class SameOrigin:
+    """Reject cross-origin writes and DNS-rebinding Host headers.
+
+    Browsers attach Origin on cross-site POSTs and will not let the page choose
+    the value. Compare that origin to Host, and use Referer when Origin is
+    absent. Origin "null" is a cross-site signal and is rejected. The review
+    form is a browser POST, so /annotate/ requires Origin or Referer. API
+    clients such as the pi extension, curl, and OTLP exporters send neither
+    header and stay allowed. A matching Origin is not enough on its own: Host
+    must be localhost, 127.0.0.1, ::1, or the address serve() was given, on
+    the bound port.
+    """
+
+    LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+
+    @staticmethod
+    def host_allowed(headers, bind_host, bind_port) -> bool:
+        return SameOrigin._allowed_host(headers.get("Host"), bind_host, bind_port)
+
+    @staticmethod
+    def permitted(headers, bind_host, bind_port, require_origin=False) -> bool:
+        if not SameOrigin.host_allowed(headers, bind_host, bind_port):
+            return False
+        origin = (headers.get("Origin") or "").strip()
+        referer = (headers.get("Referer") or headers.get("Referrer") or "").strip()
+        if origin.lower() == "null":
+            return False
+        if not origin and not referer:
+            return not require_origin
+        host = headers.get("Host")
+        return SameOrigin._matches(origin or referer, host)
+
+    @staticmethod
+    def _hostname(host) -> str:
+        host = (host or "").strip().lower()
+        if host.startswith("["):
+            end = host.find("]")
+            return host[1:end] if end != -1 else ""
+        if host.count(":") == 1:
+            name, port = host.rsplit(":", 1)
+            if port.isdigit():
+                return name
+        return host
+
+    @staticmethod
+    def _host_port(host):
+        host = (host or "").strip()
+        if host.startswith("["):
+            end = host.find("]")
+            if end == -1:
+                return None
+            rest = host[end + 1:]
+            if rest.startswith(":") and rest[1:].isdigit():
+                return int(rest[1:])
+            return None
+        if host.count(":") == 1:
+            _, port = host.rsplit(":", 1)
+            if port.isdigit():
+                return int(port)
+        return None
+
+    @staticmethod
+    def _allowed_host(host, bind_host, bind_port) -> bool:
+        name = SameOrigin._hostname(host)
+        if not name:
+            return False
+        port = SameOrigin._host_port(host)
+        if port is not None and bind_port is not None and port != int(bind_port):
+            return False
+        if name in SameOrigin.LOOPBACK:
+            return True
+        bind = SameOrigin._hostname(bind_host)
+        return bool(bind) and name == bind
+
+    @staticmethod
+    def _matches(url, host) -> bool:
+        host = (host or "").strip().lower()
+        if not host or url.lower() == "null":
+            return False
+        parts = urlparse(url)
+        if parts.scheme.lower() != "http" or not parts.netloc:
+            return False
+        return parts.netloc.lower() == host
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "tracelite"
     db_path: Path = db.default_path()
+    bind_host = "127.0.0.1"
 
     def log_message(self, fmt, *args):  # quiet by default
         if self.server.verbose:  # type: ignore[attr-defined]
@@ -548,7 +635,12 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("body too large")
         return self.rfile.read(n)
 
+    def _bound_port(self):
+        return self.server.server_address[1]
+
     def do_GET(self):
+        if not SameOrigin.host_allowed(self.headers, self.bind_host, self._bound_port()):
+            return self._send(403, "forbidden host", "text/plain")
         url = urlparse(self.path)
         qs = parse_qs(url.query)
         conn = self._conn()
@@ -592,6 +684,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         url = urlparse(self.path)
+        require_origin = url.path.startswith("/annotate/")
+        if not SameOrigin.permitted(self.headers, self.bind_host, self._bound_port(), require_origin):
+            return self._json(403, {"error": "cross-origin request rejected"})
         conn = self._conn()
         try:
             raw = self._body()
@@ -642,6 +737,7 @@ def serve(host="127.0.0.1", port=7411, path=None, watch_pi: float = 0, verbose=F
     path = Path(path) if path else db.default_path()
     db.connect(path).close()  # create schema
     Handler.db_path = path
+    Handler.bind_host = host
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.verbose = verbose  # type: ignore[attr-defined]
     stop = threading.Event()

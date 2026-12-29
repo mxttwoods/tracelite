@@ -142,7 +142,7 @@ def ingest(conn: sqlite3.Connection, records: Iterable[dict[str, Any]], policy: 
             kind = rec.get("type")
             if kind == "annotation":
                 add_annotation(conn, rec["trace_id"], rec.get("verdict"), rec.get("note"), rec.get("labels"),
-                               rec.get("source", "api"), commit=False)
+                               rec.get("source", "api"), commit=False, policy=policy)
             elif kind in ("session", "trace", "span"):
                 table = kind + "s"
                 rec = dict(rec)
@@ -173,13 +173,29 @@ def _hand_session_to_plugin(conn, rec) -> None:
         conn.execute("DELETE FROM traces WHERE id = ?", (tid,))
 
 
-def add_annotation(conn, trace_id, verdict=None, note=None, labels=None, source="ui", commit=True) -> None:
+def add_annotation(conn, trace_id, verdict=None, note=None, labels=None, source="ui", commit=True,
+                   policy: redact.Policy | None = None) -> None:
     if verdict not in (None, "pass", "fail"):
         raise ValueError("verdict must be pass, fail or empty")
-    clean = sorted({l.strip().lower().replace(" ", "-") for l in (labels or []) if l and l.strip()})
+    policy = policy or redact.Policy.from_env()
+    note = (note or "").strip() or None
+    if note is not None:
+        # Notes are review content: apply the same capture policy as prompts and tool output.
+        note = policy.apply(note, "note")
+        if note is not None:
+            note = note.strip() or None
+    cleaned = []
+    for label in labels or []:
+        if not label or not str(label).strip():
+            continue
+        text = str(label).strip()
+        if policy.mode != "full":
+            text = redact.redact_secrets(text)
+        cleaned.append(text.lower().replace(" ", "-"))
+    clean = sorted(set(cleaned))
     conn.execute(
         "INSERT INTO annotations (trace_id, verdict, note, labels, source, created_at) VALUES (?,?,?,?,?,?)",
-        (trace_id, verdict, (note or "").strip() or None, json.dumps(clean), source, int(time.time() * 1000)),
+        (trace_id, verdict, note, json.dumps(clean), source, int(time.time() * 1000)),
     )
     if commit:
         conn.commit()

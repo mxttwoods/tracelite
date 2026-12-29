@@ -203,9 +203,14 @@ class ServerTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
 
-    def req(self, path, body=None, ctype="application/json"):
+    def req(self, path, body=None, ctype="application/json", headers=None):
         data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
-        r = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": ctype})
+        hdrs = {"Content-Type": ctype}
+        if body is not None:
+            hdrs["Origin"] = self.base
+        if headers:
+            hdrs.update(headers)
+        r = urllib.request.Request(self.base + path, data=data, headers=hdrs)
         try:
             with urllib.request.urlopen(r) as resp:
                 return resp.status, resp.read().decode()
@@ -329,9 +334,14 @@ class ServerBadInputTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
 
-    def req(self, path, body=None, ctype="application/json"):
+    def req(self, path, body=None, ctype="application/json", headers=None):
         data = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
-        r = urllib.request.Request(self.base + path, data=data, headers={"Content-Type": ctype})
+        hdrs = {"Content-Type": ctype}
+        if body is not None:
+            hdrs["Origin"] = self.base
+        if headers:
+            hdrs.update(headers)
+        r = urllib.request.Request(self.base + path, data=data, headers=hdrs)
         try:
             with urllib.request.urlopen(r) as resp:
                 return resp.status, resp.read().decode()
