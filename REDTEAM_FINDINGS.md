@@ -43,6 +43,19 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** reject non-JSON content types and/or cross-origin POSTs (403/415); do not write the record.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt03_cross_origin_text_plain_ingest_is_rejected`
 
+### RT-04 — Cross-origin review form POST is accepted (CSRF)
+- **Severity:** high
+- **Repro:** ingest a trace `csrf-ann`, then
+  ```sh
+  curl -s -D- -X POST http://127.0.0.1:7411/annotate/csrf-ann \
+    -H 'Origin: http://evil.example' \
+    -H 'Content-Type: application/x-www-form-urlencoded' \
+    --data 'verdict=fail&note=csrf-note'
+  ```
+- **Actual:** HTTP 303 to `/trace/csrf-ann?saved=1` and the annotation is stored. The UI form has no CSRF token and the handler ignores Origin.
+- **Expected:** reject cross-origin form POSTs; do not write the annotation.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt04_cross_origin_annotate_form_is_rejected`
+
 ## Attacks that held up
 
 (Updated as testing continues.)

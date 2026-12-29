@@ -93,3 +93,14 @@ class HttpRedteamTest(unittest.TestCase):
             "SELECT input FROM traces WHERE id='csrf-ingest'").fetchone()
         self.assertIsNone(row, "cross-origin text/plain POST wrote a trace")
         self.assertIn(code, (400, 403, 415))
+
+    def test_rt04_cross_origin_annotate_form_is_rejected(self):
+        db.ingest(db.connect(self.tmp), [
+            {"type": "trace", "id": "csrf-ann", "started_at": 1, "input": "x", "status": "ok"}
+        ], POLICY)
+        code, _ = _req(self.base, "/annotate/csrf-ann", b"verdict=fail&note=csrf-note",
+                       ctype="application/x-www-form-urlencoded",
+                       headers={"Origin": "http://evil.example"})
+        ann = db.latest_annotation(db.connect(self.tmp, init=False), "csrf-ann")
+        self.assertIsNone(ann, "cross-origin form POST saved a review")
+        self.assertIn(code, (400, 403, 415))
