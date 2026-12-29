@@ -130,6 +130,17 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** reject negative Content-Length with 400 immediately.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt10_negative_content_length_does_not_hang`
 
+### RT-11 — Annotation `labels` sent as a string are stored as characters
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/annotations -H 'Content-Type: application/json' \
+    --data '{"trace_id":"T1","verdict":"fail","labels":"wrong-file"}'
+  ```
+- **Actual:** HTTP 200. Stored labels are `["-", "e", "f", "g", "i", "l", "n", "o", "r", "w"]` because `add_annotation` iterates the string.
+- **Expected:** accept a single string as one label, or reject non-list labels with 400.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt11_annotation_labels_string_is_not_split_into_characters`
+
 ## Attacks that held up
 
 (Updated as testing continues.)

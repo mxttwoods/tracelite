@@ -194,3 +194,13 @@ class HttpRedteamTest(unittest.TestCase):
         self.assertLess(time.time() - t0, 1.5)
         self.assertTrue(data.startswith(b"HTTP/"), data)
         self.assertIn(b"400", data.split(b"\r\n", 1)[0])
+
+    def test_rt11_annotation_labels_string_is_not_split_into_characters(self):
+        db.ingest(db.connect(self.tmp), [
+            {"type": "trace", "id": "lab-str", "started_at": 1, "input": "x", "status": "ok"}
+        ], POLICY)
+        code, body = _req(self.base, "/api/annotations",
+                          {"trace_id": "lab-str", "verdict": "fail", "labels": "wrong-file"})
+        self.assertEqual(code, 200, body)
+        ann = db.latest_annotation(db.connect(self.tmp, init=False), "lab-str")
+        self.assertEqual(json.loads(ann["labels"]), ["wrong-file"])
