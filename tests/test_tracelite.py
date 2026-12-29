@@ -86,9 +86,9 @@ class IngestTest(unittest.TestCase):
     def test_redaction_patterns(self):
         cases = {
             "Authorization: Bearer abcdef1234567890abcdef": "abcdef1234567890",
-            "postgres://user:hunter22@db/x": "hunter22",
+            "postgres://user:FAKE_TEST_VALUE_xyz99@db/x": "FAKE_TEST_VALUE_xyz99",
             "AKIAABCDEFGHIJKLMNOP": "AKIAABCDEFGHIJKLMNOP",
-            "password = \"Tr0ub4dor&3xyz\"": "Tr0ub4dor",
+            "password = \"FAKE_TEST_PW_abc123\"": "FAKE_TEST_PW_abc123",
         }
         for text, secret in cases.items():
             self.assertNotIn(secret, redact.redact_secrets(text), text)
