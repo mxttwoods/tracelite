@@ -204,3 +204,10 @@ class HttpRedteamTest(unittest.TestCase):
         self.assertEqual(code, 200, body)
         ann = db.latest_annotation(db.connect(self.tmp, init=False), "lab-str")
         self.assertEqual(json.loads(ann["labels"]), ["wrong-file"])
+
+    def test_rt12_non_integer_query_params_do_not_500_or_leak_traceback(self):
+        for path in ("/?days=abc", "/traces?offset=abc", "/insights?days=abc"):
+            code, body = _req(self.base, path)
+            self.assertNotEqual(code, 500, f"{path} -> {code}")
+            self.assertNotIn(b"Traceback", body)
+            self.assertNotIn(b"File \"", body)

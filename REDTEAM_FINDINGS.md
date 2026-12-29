@@ -141,6 +141,17 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** accept a single string as one label, or reject non-list labels with 400.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt11_annotation_labels_string_is_not_split_into_characters`
 
+### RT-12 — Non-integer `days`/`offset` return 500 and leak a traceback
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' 'http://127.0.0.1:7411/?days=abc'
+  curl -s 'http://127.0.0.1:7411/traces?offset=abc' | head
+  ```
+- **Actual:** HTTP 500 HTML page whose body includes the full Python traceback (`ValueError: invalid literal for int()`), including filesystem paths.
+- **Expected:** 400, or ignore the bad param and use the default; never render a traceback to the client.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt12_non_integer_query_params_do_not_500_or_leak_traceback`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
