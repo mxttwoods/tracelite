@@ -32,3 +32,14 @@ class RedactionRedteamTest(unittest.TestCase):
             out = redact.redact_secrets(text)
             self.assertNotIn(password, out, text)
             self.assertNotIn(api_key, out, text)
+
+    def test_rt02_truncation_must_not_leave_partial_api_keys(self):
+        # Policy truncates first (head 70% + tail 30%), then redacts. A key that
+        # straddles the head cut is stored as a prefix the openai pattern no longer matches.
+        secret = "sk-" + "B" * 30
+        text = "x" * 54 + " " + secret + " " + "y" * 90
+        applied = redact.Policy("redacted", 100).apply(text, "input")
+        self.assertIsNotNone(applied)
+        self.assertNotIn(secret, applied)
+        self.assertNotIn("sk-", applied)
+        self.assertNotIn("BBBB", applied)
