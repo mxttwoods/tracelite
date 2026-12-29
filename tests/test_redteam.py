@@ -88,6 +88,10 @@ class HttpRedteamTest(unittest.TestCase):
         cls.tmp, cls.httpd = _start_server()
         cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
 
+    def setUp(self):
+        # Other tests start their own servers and overwrite the class-level db_path.
+        server.Handler.db_path = self.tmp
+
     @classmethod
     def tearDownClass(cls):
         cls.httpd.shutdown()

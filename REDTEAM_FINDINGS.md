@@ -222,7 +222,70 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 
 ## Attacks that held up
 
-(Updated as testing continues.)
+Each item below was actually run against this checkout (Python 3.12.3 unless noted).
+
+### Ingest API
+- Malformed JSON on `/api/ingest` returns 400 (`not json` / `{not json`).
+- Missing `records` key is treated as `[]` and returns 200 written 0.
+- Duplicate ids upsert; later records fill fields without erasing earlier ones (out-of-order close-then-open).
+- Null bytes in trace input are stored and the trace page still renders (`hello\x00world` kept both sides).
+- 30 concurrent `/api/ingest` posts all succeeded and wrote 30 traces.
+- A 1 MB prompt is accepted and truncated to the capture limit (stored length 8022 with the default 8000-char policy).
+- Content-Length above 64 MiB is rejected with 400 `body too large` without reading the body.
+- Negative timestamps (`started_at=-1000`) render on `/`, `/traces`, `/trace/<id>`, and `.md`.
+- JSON nested 5000 levels deep still parses on this CPython (no RecursionError observed).
+- Span missing `kind` or `trace_id` returns 500 (IntegrityError), not a write. Grouped with RT-09 as the same uncaught-exception class; not given a separate id.
+- Unicode-escaped OpenAI key in the ingest JSON (`sk-\u0061bc...`) is decoded then redacted before store.
+
+### HTTP / XSS / path traversal
+- `/trace/../../etc/passwd`, encoded `..%2f`, and `.md` traversal variants did not leak `/etc/passwd` (404). Trace ids are SQL keys, not filesystem paths. There are no static file routes.
+- XSS payloads (`<script>`, `onerror`, `onload`) in prompt, output, model, cwd, span name/input/output/error, annotation note, search query, and taxonomy labels were HTML-escaped. Raw `<script>alert(1)</script>` did not appear in the response.
+- Span `kind` containing `"><script>` was escaped in the class/id attributes.
+- `/annotate/../../etc/passwd` returned 404.
+- Very long URL (`/traces?q=` + 20000 `A`s) returned 200.
+- Search `LIKE` uses bound parameters. `status` is bound. `days=1;DROP TABLE traces` fails `int()` (500, see RT-12) and does not execute SQL. `traces` table survived. There is no FTS index.
+- `insights._scope` interpolates `since` only after `int()`.
+
+### Binding
+- Default `tracelite serve` listens on `127.0.0.1` only (`/proc/net/tcp` showed `0100007F`).
+- `TRACELITE_HOST=0.0.0.0` is ignored; still localhost.
+- `--host 0.0.0.0` binds all interfaces, which is the documented explicit flag.
+- `--host ''` binds `0.0.0.0` (`/proc/net/tcp` `00000000`). That requires passing `--host`; it is not the default. Recorded here as a surprise, not a separate finding.
+
+### Redaction that worked
+These synthetic values were redacted by `redact_secrets`: OpenAI `sk-` / `sk-proj-`, Anthropic `sk-ant-`, AWS `AKIA`/`ASIA`, GitHub `ghp_` and `github_pat_`, Slack `xoxb-`, Google `AIza`+35, JWT, `Bearer` (including a newline after Bearer), URL credentials, `password=` / `api_key=` / `token=` / `secret=` / `passwd=` assignments, `AWS_SECRET_ACCESS_KEY=`, PEM private keys (RSA, OPENSSH, PKCS#8).
+- Markdown export and OTLP export of an ingested OpenAI key contained `[REDACTED:openai-key]`, not the key.
+- `/v1/traces` ingest of an OpenAI key in `langfuse.observation.input` stored the redacted form.
+- Verbose request logging printed the request line only, not the body.
+- Metadata mode redacts secrets in error strings.
+- A secret that landed entirely in the truncated-away middle was not stored (the split-across-the-cut case is RT-02).
+
+### DB
+- `TRACELITE_DB` parent directories are created if missing.
+- Restart with an existing current-schema DB preserves rows.
+- Corrupt file (`this is not sqlite`) raises `DatabaseError: file is not a database`.
+- Read-only DB file: writes raise `OperationalError: attempt to write a readonly database`.
+- Concurrent reader + writer on WAL completed without error.
+
+### CLI / import / install / 3.9
+- `import-pi` on a missing directory returns 0 with zero files.
+- Malformed JSONL lines are skipped; a session header without `id` is skipped and logged.
+- `import-pi --dir` pointing at a file (not a directory) imports 0 files.
+- Existing suite: `python3 -m unittest discover -s tests` — original 27 tests passed on 3.12.3.
+- Python 3.9.25 (installed via `uv python install 3.9`): original 27 tests passed; `import tracelite` and `python -m tracelite --help` worked.
+- Fresh `uv venv` + `uv pip install <repo>` installed `tracelite==0.1.0` and the `tracelite` entry point printed `0.1.0`.
+- Fresh venv + editable install (`uv pip install -e`) also exposed `tracelite --version`.
+- README path `python3 -m tracelite --version` printed `0.1.0`.
+- `python3 -m venv` on this VM failed because `ensurepip` / `python3.12-venv` is missing; that is the VM image, not tracelite. Install was verified with `uv venv` instead.
+
+## Could not test / not claimed
+- Live DNS rebinding in a browser (Host-header acceptance is RT-05; a real rebinding PoC was not run).
+- Browser CSRF from a real third-party page (curl/http.client with a foreign Origin is RT-03/RT-04).
+- protobuf OTLP (README says unsupported; existing test covers 415).
+- `pipx install .` and `uv tool install .` (README alternatives); `pip install` was done via `uv pip`.
+- Windows / macOS path and bind behavior.
+- pi extension live capture (no pi runtime in this environment).
+
 
 ---
 
