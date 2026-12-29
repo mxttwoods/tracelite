@@ -160,3 +160,16 @@ class HttpRedteamTest(unittest.TestCase):
             self.assertIn(code, (200, 400))
         finally:
             httpd.shutdown()
+
+    def test_rt09_wrong_typed_ingest_payloads_return_400(self):
+        cases = [
+            b"[1,2,3]",
+            json.dumps({"records": "nope"}).encode(),
+            json.dumps({"records": {"type": "trace", "id": "x"}}).encode(),
+            json.dumps({"records": ["trace"]}).encode(),
+            json.dumps({"records": None}).encode(),
+            json.dumps({"records": [None]}).encode(),
+        ]
+        for raw in cases:
+            code, body = _req(self.base, "/api/ingest", raw)
+            self.assertEqual(code, 400, f"{raw!r} -> {code} {body[:120]}")

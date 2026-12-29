@@ -102,6 +102,19 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** reject invalid attrs JSON, or skip unreadable attrs when rendering.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt08_invalid_span_attrs_must_not_crash_trace_page`
 
+### RT-09 — Wrong-typed ingest payloads return 500 instead of 400
+- **Severity:** med
+- **Repro:**
+  ```sh
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7411/api/ingest \
+    -H 'Content-Type: application/json' --data '[1,2,3]'
+  curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:7411/api/ingest \
+    -H 'Content-Type: application/json' --data '{"records":"nope"}'
+  ```
+- **Actual:** HTTP 500 `{"error": "internal error"}` for a JSON list body, `records` as a string/object/null, a non-object record, or `[null]`. Malformed JSON correctly returns 400; type errors are uncaught (`AttributeError` / `TypeError`).
+- **Expected:** 400 with an error message; server stays up.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt09_wrong_typed_ingest_payloads_return_400`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
