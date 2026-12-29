@@ -8,6 +8,7 @@ from __future__ import annotations
 import http.client
 import json
 import socket
+import sqlite3
 import tempfile
 import threading
 import time
@@ -211,3 +212,17 @@ class HttpRedteamTest(unittest.TestCase):
             self.assertNotEqual(code, 500, f"{path} -> {code}")
             self.assertNotIn(b"Traceback", body)
             self.assertNotIn(b"File \"", body)
+
+
+class DbCliRedteamTest(unittest.TestCase):
+    def test_rt13_connect_opens_older_partial_schema(self):
+        path = Path(tempfile.mkdtemp()) / "old.db"
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE traces (id TEXT PRIMARY KEY, input TEXT)")
+        conn.execute("INSERT INTO traces VALUES ('old', 'legacy')")
+        conn.commit()
+        conn.close()
+        opened = db.connect(path)
+        row = opened.execute("SELECT input FROM traces WHERE id='old'").fetchone()
+        opened.close()
+        self.assertEqual(row[0], "legacy")

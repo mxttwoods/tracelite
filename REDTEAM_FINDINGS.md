@@ -152,6 +152,26 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** 400, or ignore the bad param and use the default; never render a traceback to the client.
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt12_non_integer_query_params_do_not_500_or_leak_traceback`
 
+### RT-13 — Restart against an older/partial schema DB fails
+- **Severity:** med
+- **Repro:**
+  ```sh
+  python3 - <<'PY'
+  import sqlite3, tempfile
+  from pathlib import Path
+  from tracelite import db
+  p = Path(tempfile.mkdtemp()) / "old.db"
+  c = sqlite3.connect(p)
+  c.execute("CREATE TABLE traces (id TEXT PRIMARY KEY, input TEXT)")
+  c.execute("INSERT INTO traces VALUES ('old','legacy')")
+  c.commit(); c.close()
+  db.connect(p)
+  PY
+  ```
+- **Actual:** `sqlite3.OperationalError: no such column: session_id`. `CREATE TABLE IF NOT EXISTS` leaves the old `traces` table in place, then `CREATE VIEW trace_stats` references columns that do not exist. `tracelite serve` cannot start on that file.
+- **Expected:** migrate missing columns, or refuse with a clear error that names the schema mismatch. Existing rows should remain readable after upgrade.
+- **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt13_connect_opens_older_partial_schema`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
