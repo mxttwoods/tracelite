@@ -199,6 +199,16 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** print `not found` (or similar) to stderr and return a non-zero status.
 - **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt16_show_unknown_id_exits_cleanly`
 
+### RT-17 — `export-otlp --header` without `=` crashes
+- **Severity:** low
+- **Repro:**
+  ```sh
+  python3 -m tracelite export-otlp --out /tmp/out.json --header nocolon
+  ```
+- **Actual:** `ValueError: dictionary update sequence element #0 has length 1; 2 is required` from `dict(h.split("=", 1) for h in args.header)`.
+- **Expected:** print a usage error and return 2.
+- **Test:** `tests.test_redteam.DbCliRedteamTest.test_rt17_export_header_without_equals_exits_cleanly`
+
 ## Attacks that held up
 
 (Updated as testing continues.)

@@ -267,3 +267,14 @@ class DbCliRedteamTest(unittest.TestCase):
         except KeyError as exc:
             self.fail(f"show unknown id raised KeyError({exc!r}) instead of a clean error")
         self.assertNotEqual(rc, 0)
+
+    def test_rt17_export_header_without_equals_exits_cleanly(self):
+        from tracelite.cli import main as cli_main
+        path = Path(tempfile.mkdtemp()) / "cli.db"
+        db.connect(path).close()
+        out = Path(tempfile.mkdtemp()) / "out.json"
+        try:
+            rc = cli_main(["--db", str(path), "export-otlp", "--out", str(out), "--header", "nocolon"])
+        except ValueError as exc:
+            self.fail(f"export-otlp --header without '=' raised {exc!r}")
+        self.assertNotEqual(rc, 0)
