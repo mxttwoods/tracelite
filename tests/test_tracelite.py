@@ -48,7 +48,7 @@ class ImportTest(unittest.TestCase):
     def test_secrets_in_tool_output_are_redacted(self):
         pi_import.import_dir(self.conn, self.root)
         out = self.conn.execute("SELECT output FROM spans WHERE kind='tool' AND status='error'").fetchone()[0]
-        self.assertNotIn("sk-proj-abcdefghijklmnop", out)
+        self.assertNotIn("fake_secret_value_abcd1234", out)
         self.assertIn("[REDACTED", out)
 
     def test_plugin_takeover_skips_session_and_drops_overlapping_imports(self):
