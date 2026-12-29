@@ -31,6 +31,18 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** redact first, then truncate; or redact across the kept head and tail so no `sk-` / key fragment is stored.
 - **Test:** `tests.test_redteam.RedactionRedteamTest.test_rt02_truncation_must_not_leave_partial_api_keys`
 
+### RT-03 — Cross-origin `text/plain` POST writes traces (CSRF)
+- **Severity:** high
+- **Repro:** start `tracelite serve`, then
+  ```sh
+  curl -s -D- -X POST http://127.0.0.1:7411/api/ingest \
+    -H 'Origin: http://evil.example' -H 'Content-Type: text/plain' \
+    --data '{"records":[{"type":"trace","id":"csrf-ingest","started_at":1,"input":"from-evil","status":"ok"}]}'
+  ```
+- **Actual:** HTTP 200 `{"ok": true, "written": 1}` and the trace is stored. `/api/ingest` never checks Content-Type, Origin, or Host. A browser treats `Content-Type: text/plain` as a simple request, so a page on another origin can POST JSON to localhost without a CORS preflight.
+- **Expected:** reject non-JSON content types and/or cross-origin POSTs (403/415); do not write the record.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt03_cross_origin_text_plain_ingest_is_rejected`
+
 ## Attacks that held up
 
 (Updated as testing continues.)

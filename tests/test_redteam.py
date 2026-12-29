@@ -19,6 +19,33 @@ from tracelite import db, redact, server
 POLICY = redact.Policy("redacted", 8000)
 
 
+def _start_server():
+    tmp = Path(tempfile.mkdtemp()) / "redteam.db"
+    db.connect(tmp).close()
+    server.Handler.db_path = tmp
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    httpd.verbose = False
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return tmp, httpd
+
+
+def _req(base, path, body=None, ctype="application/json", headers=None, method=None):
+    data = None
+    if body is not None:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    hdrs = {}
+    if data is not None:
+        hdrs["Content-Type"] = ctype
+    if headers:
+        hdrs.update(headers)
+    req = urllib.request.Request(base + path, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+
+
 class RedactionRedteamTest(unittest.TestCase):
     def test_rt01_json_quoted_password_and_api_key_are_redacted(self):
         password = "FAKE_TEST_PW_abc123"
@@ -43,3 +70,26 @@ class RedactionRedteamTest(unittest.TestCase):
         self.assertNotIn(secret, applied)
         self.assertNotIn("sk-", applied)
         self.assertNotIn("BBBB", applied)
+
+
+class HttpRedteamTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp, cls.httpd = _start_server()
+        cls.base = f"http://127.0.0.1:{cls.httpd.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+
+    def test_rt03_cross_origin_text_plain_ingest_is_rejected(self):
+        payload = json.dumps({
+            "records": [{"type": "trace", "id": "csrf-ingest", "started_at": 1,
+                         "input": "from-evil", "status": "ok"}]
+        }).encode()
+        code, _ = _req(self.base, "/api/ingest", payload, ctype="text/plain",
+                       headers={"Origin": "http://evil.example"})
+        row = db.connect(self.tmp, init=False).execute(
+            "SELECT input FROM traces WHERE id='csrf-ingest'").fetchone()
+        self.assertIsNone(row, "cross-origin text/plain POST wrote a trace")
+        self.assertIn(code, (400, 403, 415))
