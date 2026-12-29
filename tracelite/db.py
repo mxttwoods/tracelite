@@ -103,6 +103,12 @@ COLUMNS = {
 }
 # Fields that hold prompt, response or tool content. The capture policy applies to these.
 CONTENT_FIELDS = {"traces": ("input", "output"), "spans": ("input", "output", "error")}
+# Other stored strings that can still carry secrets into the UI and exports.
+SECRET_FIELDS = {
+    "sessions": ("cwd", "name"),
+    "traces": ("cwd", "model"),
+    "spans": ("name", "model", "provider"),
+}
 
 
 def default_path() -> Path:
@@ -151,11 +157,31 @@ def ingest(conn: sqlite3.Connection, records: Iterable[dict[str, Any]], policy: 
                 for field in CONTENT_FIELDS.get(table, ()):
                     if rec.get(field) is not None:
                         rec[field] = policy.apply(rec[field], field)
+                for field in SECRET_FIELDS.get(table, ()):
+                    if rec.get(field) is not None:
+                        rec[field] = _redact_text(rec[field], policy)
+                if rec.get("attrs") is not None:
+                    rec["attrs"] = _redact_attrs(rec["attrs"], policy)
                 _upsert(conn, table, rec)
             else:
                 continue
             n += 1
     return n
+
+
+def _redact_text(value, policy: redact.Policy):
+    if value is None or policy.mode == "full":
+        return value
+    return redact.redact_secrets(value if isinstance(value, str) else str(value))
+
+
+def _redact_attrs(value, policy: redact.Policy):
+    """Redact the serialized attrs so JSON keys like "token" are visible to the assignment rule."""
+    if value is None or policy.mode == "full":
+        return value
+    if not isinstance(value, str):
+        value = json.dumps(value)
+    return redact.redact_secrets(value)
 
 
 def _hand_session_to_plugin(conn, rec) -> None:
