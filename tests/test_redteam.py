@@ -115,3 +115,17 @@ class HttpRedteamTest(unittest.TestCase):
         conn.close()
         self.assertNotEqual(resp.status, 200, body)
         self.assertNotIn(b'"ok": true', body)
+
+    def test_rt06_string_started_at_must_not_crash_overview(self):
+        tmp, httpd = _start_server()
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        try:
+            code, body = _req(base, "/api/ingest", {"records": [
+                {"type": "trace", "id": "bad-ts", "started_at": "not-a-number",
+                 "input": "x", "status": "ok"}
+            ]})
+            page_code, page = _req(base, "/")
+            self.assertNotEqual(page_code, 500, page[:300])
+            self.assertIn(code, (200, 400))
+        finally:
+            httpd.shutdown()

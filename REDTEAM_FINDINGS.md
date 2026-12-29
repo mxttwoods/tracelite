@@ -66,6 +66,18 @@ These tests assert expected behavior and currently fail. Bugs are not fixed on t
 - **Expected:** reject Host values other than localhost / 127.0.0.1 / [::1] (with the bound port).
 - **Test:** `tests.test_redteam.HttpRedteamTest.test_rt05_non_local_host_header_is_rejected`
 
+### RT-06 — String `started_at` is stored and bricks the Overview
+- **Severity:** high
+- **Repro:**
+  ```sh
+  curl -s -X POST http://127.0.0.1:7411/api/ingest -H 'Content-Type: application/json' \
+    --data '{"records":[{"type":"trace","id":"bad-ts","started_at":"not-a-number","input":"x","status":"ok"}]}'
+  curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:7411/
+  ```
+- **Actual:** ingest returns 200. `GET /` and `GET /traces` return 500 (`TypeError: unsupported operand type(s) for /: 'str' and 'int'` in `fmt_ts`). One bad record takes down the UI until the row is removed.
+- **Expected:** reject non-integer timestamps with 400, or render the page without crashing.
+- **Test:** `tests.test_redteam.HttpRedteamTest.test_rt06_string_started_at_must_not_crash_overview`
+
 ## Attacks that held up
 
 (Updated as testing continues.)
